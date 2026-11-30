@@ -4,6 +4,7 @@ import AWS from "aws-sdk";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { isStaff } from "@/lib/admin";
+import { getLinkedInAccess } from "@/lib/linkedinToken";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -38,26 +39,16 @@ export async function POST(req: Request) {
     );
   }
 
-  const [rows] = await db.execute(
-    `SELECT access_token, expires_at, member_urn
-       FROM social_accounts
-      WHERE user_id = ? AND provider = 'linkedin'
-      LIMIT 1`,
-    [session.id]
-  );
-  const acc = (rows as any[])[0];
-  if (!acc?.access_token || !acc?.member_urn) {
+  // Renews the stored token first when it has aged out and a refresh
+  // token is on file; only asks the user to reconnect when it cannot.
+  const access = await getLinkedInAccess(session.id);
+  if (!access.ok) {
     return NextResponse.json(
-      { error: "Connect LinkedIn first" },
-      { status: 400 }
+      { error: access.reason, code: access.code },
+      { status: access.code === "not_connected" ? 400 : 401 }
     );
   }
-  if (acc.expires_at && new Date(acc.expires_at).getTime() < Date.now()) {
-    return NextResponse.json(
-      { error: "LinkedIn session expired — reconnect" },
-      { status: 401 }
-    );
-  }
+  const acc = { access_token: access.accessToken, member_urn: access.memberUrn };
 
   if (!isStaff(session.role)) {
     try {
@@ -137,7 +128,13 @@ export async function POST(req: Request) {
 
   if (!resp.ok) {
     return NextResponse.json(
-      { error: friendlyLinkedInError(resp.status, respJson, respText) },
+      {
+        error: friendlyLinkedInError(resp.status, respJson, respText),
+        // A 401 here means LinkedIn rejected a token we believed was
+        // live — revoked at their end, or the member removed the app.
+        // Same cure as an aged-out token, so the UI treats it the same.
+        ...(resp.status === 401 ? { code: "token_expired" } : {}),
+      },
       { status: resp.status === 429 ? 429 : 502 }
     );
   }

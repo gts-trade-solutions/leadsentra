@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
+import { hasRefreshExpiresColumn, tokenExpiries } from "@/lib/linkedinToken";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -90,8 +91,12 @@ export async function GET(req: NextRequest) {
       })
     );
     const access_token: string = tok.access_token;
-    const expires_in: number = Number(tok.expires_in ?? 0);
-    const expires_at = new Date(Date.now() + expires_in * 1000);
+    // LinkedIn issues a refresh token only to apps approved for the
+    // programmatic-refresh product. Where it does not, this stays null
+    // and the connection has to be renewed by hand every 60 days.
+    const refresh_token: string | null = tok.refresh_token || null;
+    const { expiresAt: expires_at, refreshExpiresAt: refresh_expires_at } =
+      tokenExpiries(tok);
 
     // 3. OIDC userinfo → member URN
     let member_urn: string | null = null;
@@ -121,17 +126,25 @@ export async function GET(req: NextRequest) {
     const scopeStr = scopeRaw.split(/[,\s]+/).filter(Boolean).join(" ");
     const newId = randomUUID();
 
+    // `refresh_expires_at` arrives with the 2026-11-30 migration; skip it
+    // if a deploy has landed ahead of the migration.
+    const withRefreshExpiry = await hasRefreshExpiresColumn();
     await db.execute(
       `INSERT INTO social_accounts
-         (id, user_id, provider, access_token, scope, expires_at, member_urn)
-       VALUES (?, ?, 'linkedin', ?, ?, ?, ?)
+         (id, user_id, provider, access_token, refresh_token, scope, expires_at,
+          ${withRefreshExpiry ? "refresh_expires_at," : ""} member_urn)
+       VALUES (?, ?, 'linkedin', ?, ?, ?, ?, ${withRefreshExpiry ? "?," : ""} ?)
        ON DUPLICATE KEY UPDATE
-         access_token = VALUES(access_token),
-         scope        = VALUES(scope),
-         expires_at   = VALUES(expires_at),
-         member_urn   = VALUES(member_urn),
-         updated_at   = CURRENT_TIMESTAMP`,
-      [newId, userId, access_token, scopeStr, expires_at, member_urn]
+         access_token  = VALUES(access_token),
+         refresh_token = VALUES(refresh_token),
+         scope         = VALUES(scope),
+         expires_at    = VALUES(expires_at),
+         ${withRefreshExpiry ? "refresh_expires_at = VALUES(refresh_expires_at)," : ""}
+         member_urn    = VALUES(member_urn),
+         updated_at    = CURRENT_TIMESTAMP`,
+      withRefreshExpiry
+        ? [newId, userId, access_token, refresh_token, scopeStr, expires_at, refresh_expires_at, member_urn]
+        : [newId, userId, access_token, refresh_token, scopeStr, expires_at, member_urn]
     );
 
     // 6. If member identity changed, bump changes_used (cap 2)

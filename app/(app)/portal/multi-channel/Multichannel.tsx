@@ -35,6 +35,9 @@ type StatusShape = {
   // instagram
   instagram_user_id?: string | null;
   reason?: string | null;
+  // Machine-readable counterpart to `reason`, e.g. "token_expired" when a
+  // provider's access has aged out and only a reconnect will fix it.
+  code?: string | null;
 };
 
 const CHANNELS: { key: Channel; label: string; icon: any; enabled: boolean }[] = [
@@ -435,17 +438,26 @@ export default function MultiChannelPage() {
             body: JSON.stringify({ text: post, image_url: imageUrl }),
           });
           const j = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(j?.error || `Post failed (${r.status})`);
+          if (!r.ok) {
+            const err = new Error(j?.error || `Post failed (${r.status})`);
+            (err as any).code = j?.code ?? null;
+            throw err;
+          }
           return c;
         }),
       );
 
       const ok: Channel[] = [];
-      const failed: { channel: Channel; error: string }[] = [];
+      const failed: { channel: Channel; error: string; code: string | null }[] = [];
       results.forEach((res, i) => {
         const c = targets[i];
         if (res.status === "fulfilled") ok.push(c);
-        else failed.push({ channel: c, error: (res.reason as Error)?.message || "Unknown error" });
+        else
+          failed.push({
+            channel: c,
+            error: (res.reason as Error)?.message || "Unknown error",
+            code: (res.reason as any)?.code ?? null,
+          });
       });
 
       if (ok.length) {
@@ -461,6 +473,16 @@ export default function MultiChannelPage() {
           description: f.error,
         }),
       );
+
+      // A dead token makes the channel unusable until it is reconnected,
+      // so pull its status again: that flips the tab to "Not connected"
+      // and raises the banner with the Reconnect button, instead of
+      // leaving a green tick that fails on every further click. Runs
+      // after the toasts so the result lands immediately.
+      const expired = failed.filter((f) => f.code === "token_expired");
+      if (expired.length) {
+        await Promise.all(expired.map((f) => refreshStatus(f.channel)));
+      }
     } finally {
       setPosting(false);
     }
@@ -609,16 +631,24 @@ export default function MultiChannelPage() {
           )}
 
         {/* Per-channel "why is this disconnected" notice. Surfaces the
-            reason string returned by each channel's status endpoint
-            (Instagram, Telegram, WhatsApp, Medium). */}
-        {(active === "instagram" ||
-          active === "telegram" ||
-          active === "whatsapp" ||
-          active === "medium") &&
-          !statuses[active]?.connected &&
-          statuses[active]?.reason && (
-          <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 text-amber-200 p-3 text-sm">
-            {statuses[active]!.reason}
+            reason string returned by the channel's status endpoint —
+            any channel that sends one, so an expired OAuth token reads as
+            plainly as a missing Instagram Business account. Channels with
+            an OAuth flow get the fix right here, since a channel that has
+            expired rather than never been connected is easy to miss in
+            the tab strip. */}
+        {!statuses[active]?.connected && statuses[active]?.reason && (
+          <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 text-amber-200 p-3 text-sm flex flex-col sm:flex-row sm:items-center gap-2">
+            <span className="flex-1">{statuses[active]!.reason}</span>
+            {CHANNEL_API[active].connectUrl && (
+              <button
+                onClick={onConnect}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-600/60 bg-amber-900/30 hover:bg-amber-900/60 text-amber-100 text-xs font-medium"
+              >
+                <ChannelIcon channel={active} className="w-3.5 h-3.5" />
+                Reconnect {channelLabel}
+              </button>
+            )}
           </div>
         )}
 
