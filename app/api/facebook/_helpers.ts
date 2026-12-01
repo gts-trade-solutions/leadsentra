@@ -1,8 +1,15 @@
 import crypto from "crypto";
 import { db } from "@/lib/db";
 import { requireUser, HttpError } from "@/lib/auth";
+import { GRAPH_VERSION } from "@/lib/metaApi";
 
-export const FB_VER = "v23.0";
+/**
+ * Re-exported from lib/metaApi so this file cannot drift from the rest of the
+ * Meta routes again. It used to hard-code "v23.0" while every social route
+ * defaulted to "v19.0" — half the app calling a live API version and half a
+ * retired one.
+ */
+export const FB_VER = GRAPH_VERSION;
 const APP_SECRET = process.env.FACEBOOK_APP_SECRET || "";
 
 export function appsecret_proof(t: string) {

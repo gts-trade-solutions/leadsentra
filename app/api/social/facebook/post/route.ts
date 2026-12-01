@@ -1,23 +1,25 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { isStaff } from "@/lib/admin";
+import { getMetaAccess, markExpired } from "@/lib/metaToken";
+import { graph, isAuthError } from "@/lib/metaApi";
+import { chargeCredit, refundCredit } from "@/lib/credits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const FB_VERSION = process.env.FACEBOOK_API_VERSION || "v19.0";
 const PRICE_PER_POST = 1;
 
 /**
  * POST /api/social/facebook/post
  * Body: { text: string, image_url?: string }
  *
- * Posts to the user's currently-selected Page using its page access token.
- * - text-only:  POST /{page_id}/feed   {message, access_token}
- * - with image: POST /{page_id}/photos {url, caption, access_token}
+ * Posts to the user's currently-selected Page using that Page's access token.
+ * - text only:  POST /{page_id}/feed   { message }
+ * - with image: POST /{page_id}/photos { url, caption }
  *
- * Credits: 1 per post (staff bypass).
+ * Credits: 1 per post (staff bypass), charged immediately before the Graph
+ * call and refunded if it fails. The debit used to happen first and was never
+ * returned, so every failed attempt cost the user a credit.
  */
 export async function POST(req: Request) {
   const session = await getUser();
@@ -25,71 +27,65 @@ export async function POST(req: Request) {
 
   const body = await req.json().catch(() => ({}));
   const text = String(body?.text || "").trim();
-  const imageUrl = body?.image_url ? String(body.image_url) : null;
+  const imageUrl = body?.image_url ? String(body.image_url).trim() : null;
   if (!text && !imageUrl) {
     return NextResponse.json({ error: "Empty post" }, { status: 400 });
   }
-
-  const [rows] = await db.execute(
-    `SELECT selected_page_id, page_access_token
-       FROM social_accounts
-      WHERE user_id = ? AND provider = 'facebook'
-      LIMIT 1`,
-    [session.id]
-  );
-  const row = (rows as any[])[0];
-  if (!row?.selected_page_id || !row?.page_access_token) {
+  if (imageUrl && !/^https:\/\//i.test(imageUrl)) {
     return NextResponse.json(
-      { error: "Connect Facebook and pick a Page first" },
+      { error: "The image must be a public https URL. Upload it first." },
       { status: 400 }
     );
   }
 
-  // Credit charge (skipped for staff)
-  if (!isStaff(session.role)) {
-    try {
-      await db.query("CALL spend_credit(?, ?, ?, ?, ?)", [
-        session.id,
-        PRICE_PER_POST,
-        "debit",
-        `fb_post:${Date.now()}`,
-        "Post to Facebook",
-      ]);
-    } catch (e: any) {
-      const msg = String(e?.message || e);
-      if (msg.includes("insufficient_credits")) {
-        return NextResponse.json(
-          { error: "Insufficient credits", code: "insufficient_credits" },
-          { status: 402 }
-        );
-      }
-      return NextResponse.json({ error: msg }, { status: 500 });
-    }
+  const access = await getMetaAccess(session.id);
+  if (!access.ok) {
+    return NextResponse.json(
+      { error: access.reason, code: access.code },
+      { status: access.code === "token_expired" ? 401 : 400 }
+    );
   }
 
-  const pageId = row.selected_page_id;
-  const pageToken = row.page_access_token;
-
-  // Pick endpoint based on whether an image is attached.
-  const endpoint = imageUrl
-    ? `https://graph.facebook.com/${FB_VERSION}/${pageId}/photos`
-    : `https://graph.facebook.com/${FB_VERSION}/${pageId}/feed`;
-  const fields: Record<string, string> = imageUrl
-    ? { url: imageUrl, caption: text, access_token: pageToken }
-    : { message: text, access_token: pageToken };
-
-  const resp = await fetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(fields).toString(),
-  });
-  const json: any = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
+  const charge = await chargeCredit(session, PRICE_PER_POST, "fb_post", "Post to Facebook");
+  if (!charge.ok) {
     return NextResponse.json(
-      { error: json?.error?.message || "Facebook post failed" },
+      { error: charge.error, code: charge.code },
+      { status: charge.code === "insufficient_credits" ? 402 : 500 }
+    );
+  }
+
+  const resp = imageUrl
+    ? await graph<{ id?: string; post_id?: string }>(`${access.pageId}/photos`, {
+        method: "POST",
+        token: access.pageToken,
+        params: { url: imageUrl, caption: text },
+      })
+    : await graph<{ id?: string; post_id?: string }>(`${access.pageId}/feed`, {
+        method: "POST",
+        token: access.pageToken,
+        params: { message: text },
+      });
+
+  if (!resp.ok) {
+    if (isAuthError(resp.error)) await markExpired(session.id);
+    await refundCredit(
+      session.id,
+      PRICE_PER_POST,
+      charge.correlationId,
+      "Refund: Facebook post failed"
+    );
+    return NextResponse.json(
+      {
+        error: resp.reason,
+        code: isAuthError(resp.error) ? "token_expired" : undefined,
+        refunded: !!charge.correlationId,
+      },
       { status: 502 }
     );
   }
 
-  return NextResponse.json({ ok: true, id: json?.id || json?.post_id || null });
+  return NextResponse.json({
+    ok: true,
+    id: resp.data?.id || resp.data?.post_id || null,
+  });
 }

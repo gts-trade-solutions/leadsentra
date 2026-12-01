@@ -1,53 +1,72 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
+import { getMetaAccess } from "@/lib/metaToken";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /**
- * Instagram has no separate OAuth — it piggybacks on the Facebook
- * connection.  A user has IG posting if:
- *   1. They've connected Facebook AND
- *   2. The currently-selected Page has an instagram_business_account
+ * GET /api/social/instagram/status
+ *
+ * Instagram has no OAuth of its own — it piggybacks on the Facebook
+ * connection. A user can post to Instagram when all three hold:
+ *   1. Facebook is connected and the token is still alive,
+ *   2. a Page is selected,
+ *   3. that Page has an Instagram Business account linked.
+ *
+ * `connected` means "we can post right now", not "a row exists". This route
+ * used to report `connected: true` purely on the presence of a
+ * selected_page_id, ignoring `expires_at` entirely, so an aged-out Meta token
+ * showed a healthy tick and failed only at post time. getMetaAccess now checks
+ * the expiry and verifies the token with Meta, and each failure carries a
+ * `reason` the UI can show next to a Reconnect button.
  */
 export async function GET() {
   const session = await getUser();
   if (!session) return NextResponse.json({ connected: false }, { status: 401 });
 
-  const [rows] = await db.execute(
-    `SELECT selected_page_id, selected_page_name, page_ids
-       FROM social_accounts
-      WHERE user_id = ? AND provider = 'facebook'
-      LIMIT 1`,
-    [session.id]
-  );
-  const row = (rows as any[])[0];
-  if (!row?.selected_page_id) {
+  const access = await getMetaAccess(session.id, { verify: true });
+
+  if (!access.ok) {
     return NextResponse.json({
       connected: false,
-      reason: "Facebook not connected — Instagram uses the same connection.",
+      // "Never connected" needs no prose — the UI already says Not connected
+      // and offers a Connect button. Only explain the surprising states.
+      reason: access.code === "not_connected" ? null : access.reason,
+      code: access.code,
+      pages: access.pages,
+      expires_at: access.expiresAt,
     });
   }
 
-  let pages: any[] = [];
-  try {
-    pages = typeof row.page_ids === "string" ? JSON.parse(row.page_ids) : (row.page_ids ?? []);
-  } catch {}
-
-  const selected = pages.find((p) => p.id === row.selected_page_id);
-  const igId = selected?.instagram_business_account_id ?? null;
-  if (!igId) {
+  if (!access.instagramUserId) {
+    const linkable = access.pages.filter((p) => p.instagram_business_account_id);
     return NextResponse.json({
       connected: false,
-      reason: "The selected Facebook Page has no Instagram Business account linked.",
-      page_name: row.selected_page_name,
+      code: "no_instagram_account",
+      reason: linkable.length
+        ? `The selected Page${
+            access.pageName ? ` (${access.pageName})` : ""
+          } has no Instagram Business account. ${
+            linkable.length === 1
+              ? `"${linkable[0].name ?? linkable[0].id}" does — switch to it below.`
+              : "Other Pages on this account do — switch below."
+          }`
+        : "No Page on this Facebook account has an Instagram Business account linked. Link one in Meta Business Suite, then press Refresh Pages.",
+      page_name: access.pageName,
+      pages: access.pages,
+      expires_at: access.expiresAt,
     });
   }
 
   return NextResponse.json({
     connected: true,
-    page_name: row.selected_page_name,
-    instagram_user_id: igId,
+    reason: null,
+    code: null,
+    page_name: access.pageName,
+    page_id: access.pageId,
+    instagram_user_id: access.instagramUserId,
+    pages: access.pages,
+    expires_at: access.expiresAt,
   });
 }

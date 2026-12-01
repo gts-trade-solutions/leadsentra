@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getUser } from "@/lib/auth";
+import { GRAPH_VERSION } from "@/lib/metaApi";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const META_VERSION = process.env.FACEBOOK_API_VERSION || "v19.0";
+const META_VERSION = GRAPH_VERSION;
 
 /**
  * GET /api/social/whatsapp/status

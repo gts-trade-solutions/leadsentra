@@ -55,6 +55,38 @@ const LENGTHS = ["short", "medium", "long"] as const;
 // Per-channel API endpoint mapping.  All channels expose:
 //   GET  ${base}/status   → { connected, ... }
 //   POST ${base}/post     → posts the draft + image
+/**
+ * Re-encodes an image file as JPEG via canvas.
+ *
+ * Instagram accepts JPEG only, and doing this in the browser keeps a native
+ * image dependency out of the server. A white backdrop is painted first so
+ * transparent PNGs do not come out with black edges where the alpha was.
+ */
+async function toJpeg(file: File, quality = 0.92): Promise<Blob> {
+  if (file.type === "image/jpeg") return file;
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", quality)
+    );
+    if (!blob) throw new Error("Could not encode JPEG");
+    return blob;
+  } finally {
+    bitmap.close();
+  }
+}
+
 // LinkedIn's auth lives at /api/linkedin/authorize; Facebook/Instagram share
 // /api/facebook/start (a single Meta OAuth connection covers both).
 const CHANNEL_API: Record<
@@ -109,6 +141,7 @@ export default function MultiChannelPage() {
   const [posting, setPosting] = useState(false);
   const [generatingImage, setGeneratingImage] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [refreshingPages, setRefreshingPages] = useState(false);
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -256,6 +289,36 @@ export default function MultiChannelPage() {
     }
   }
 
+  /**
+   * Re-reads the Pages from Meta.
+   *
+   * This is the cure for "the selected Page has no Instagram Business
+   * account" when the user has just linked one: the stored Page list was
+   * written during OAuth and is otherwise never updated, so without this the
+   * only way to pick up the change was to disconnect and reconnect.
+   */
+  async function onRefreshPages() {
+    setRefreshingPages(true);
+    try {
+      const r = await fetch("/api/social/facebook/refresh-pages", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || "Could not refresh Pages");
+      toast({ title: "Pages refreshed", description: j?.summary });
+      await Promise.all([refreshStatus("facebook"), refreshStatus("instagram")]);
+    } catch (e: any) {
+      toast({
+        variant: "destructive",
+        title: "Could not refresh Pages",
+        description: e?.message || "",
+      });
+    } finally {
+      setRefreshingPages(false);
+    }
+  }
+
   async function onSelectPage(pageId: string) {
     try {
       const r = await fetch("/api/social/facebook/select-page", {
@@ -334,8 +397,20 @@ export default function MultiChannelPage() {
     setImageUrl(localPreview);
     setUploadingImage(true);
     try {
+      // Instagram's publishing API accepts JPEG only — a PNG or WebP URL is
+      // rejected as error 36001 — so convert before uploading rather than
+      // storing an image that posts fine to Facebook and LinkedIn and then
+      // fails on Instagram alone.
+      let toSend: Blob = file;
+      try {
+        toSend = await toJpeg(file);
+      } catch {
+        // Conversion failed (an exotic colour profile, a vast image). Send the
+        // original and let the server reject it with a clear message.
+      }
+
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", new File([toSend], "upload.jpg", { type: "image/jpeg" }));
       const r = await fetch("/api/uploads/social-image", {
         method: "POST",
         credentials: "same-origin",
@@ -355,7 +430,17 @@ export default function MultiChannelPage() {
       // Swap the blob: preview for the real public URL the social APIs can fetch.
       setImageUrl(j.url);
       URL.revokeObjectURL(localPreview);
-      toast({ title: "Image uploaded", description: "Ready to post to all channels." });
+      if (j?.warning) {
+        // Uploaded, but Instagram will not be able to fetch it. Say so now
+        // rather than letting the post fail later.
+        toast({
+          variant: "destructive",
+          title: "Image is not publicly readable",
+          description: j.warning,
+        });
+      } else {
+        toast({ title: "Image uploaded", description: "Ready to post to all channels." });
+      }
     } catch (err: any) {
       setImageUrl(null);
       URL.revokeObjectURL(localPreview);
@@ -603,32 +688,49 @@ export default function MultiChannelPage() {
         </div>
 
         {/* Facebook Page picker — shows under FB and IG tabs when multiple pages exist */}
-        {(active === "facebook" || active === "instagram") &&
-          fbStatus?.connected &&
-          fbStatus.pages &&
-          fbStatus.pages.length > 1 && (
-            <div className="rounded-lg border border-gray-800 bg-gray-900 p-3 flex flex-col sm:flex-row sm:items-center gap-2">
-              <span className="text-xs text-gray-400">Posting from Page:</span>
-              <select
-                value={fbStatus.page_id ?? ""}
-                onChange={(e) => onSelectPage(e.target.value)}
-                className="px-3 py-1.5 bg-gray-800 border border-gray-700 rounded-md text-sm text-gray-200"
-              >
-                {fbStatus.pages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.instagram_business_account_id ? "  (IG linked)" : ""}
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={onDisconnectFacebook}
-                className="ml-auto inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200"
-              >
-                <Unplug className="w-3.5 h-3.5" /> Disconnect
-              </button>
-            </div>
-          )}
+        {(active === "facebook" || active === "instagram") && fbStatus?.connected && (
+          <div className="rounded-lg border border-gray-800 bg-gray-900 p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+            {fbStatus.pages && fbStatus.pages.length > 1 ? (
+              <>
+                <span className="text-xs text-gray-400">Posting from Page:</span>
+                <select
+                  value={fbStatus.page_id ?? ""}
+                  onChange={(e) => onSelectPage(e.target.value)}
+                  className="px-3 py-1.5 bg-gray-800 border border-gray-700 rounded-md text-sm text-gray-200"
+                >
+                  {fbStatus.pages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {p.instagram_business_account_id ? "  (IG linked)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <span className="text-xs text-gray-400">
+                Posting from Page:{" "}
+                <span className="text-gray-200">{fbStatus.page_name ?? "—"}</span>
+              </span>
+            )}
+            {/* Picks up Pages added, and Instagram accounts linked, since
+                connecting — the stored list is not otherwise re-read. */}
+            <button
+              onClick={onRefreshPages}
+              disabled={refreshingPages}
+              title="Re-read Pages and Instagram links from Meta"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-700 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs disabled:opacity-50"
+            >
+              <RefreshCcw className={`w-3.5 h-3.5 ${refreshingPages ? "animate-spin" : ""}`} />
+              {refreshingPages ? "Refreshing…" : "Refresh Pages"}
+            </button>
+            <button
+              onClick={onDisconnectFacebook}
+              className="sm:ml-auto inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200"
+            >
+              <Unplug className="w-3.5 h-3.5" /> Disconnect
+            </button>
+          </div>
+        )}
 
         {/* Per-channel "why is this disconnected" notice. Surfaces the
             reason string returned by the channel's status endpoint —
@@ -640,6 +742,18 @@ export default function MultiChannelPage() {
         {!statuses[active]?.connected && statuses[active]?.reason && (
           <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 text-amber-200 p-3 text-sm flex flex-col sm:flex-row sm:items-center gap-2">
             <span className="flex-1">{statuses[active]!.reason}</span>
+            {/* A missing Instagram link is not an auth problem — reconnecting
+                will not fix it, re-reading the Page list will. */}
+            {statuses[active]?.code === "no_instagram_account" && (
+              <button
+                onClick={onRefreshPages}
+                disabled={refreshingPages}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-600/60 bg-amber-900/30 hover:bg-amber-900/60 text-amber-100 text-xs font-medium disabled:opacity-50"
+              >
+                <RefreshCcw className={`w-3.5 h-3.5 ${refreshingPages ? "animate-spin" : ""}`} />
+                Refresh Pages
+              </button>
+            )}
             {CHANNEL_API[active].connectUrl && (
               <button
                 onClick={onConnect}

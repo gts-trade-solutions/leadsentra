@@ -2,12 +2,12 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
+import { GRAPH_VERSION } from "@/lib/metaApi";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const FB_VERSION = process.env.FACEBOOK_API_VERSION || "v19.0";
-const AUTHZ = `https://www.facebook.com/${FB_VERSION}/dialog/oauth`;
+const AUTHZ = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
 
 // Scopes needed for: list Pages, post to Pages, post to IG Business via Page,
 // read page tokens.

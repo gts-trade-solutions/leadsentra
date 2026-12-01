@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
+import { GRAPH_VERSION } from "@/lib/metaApi";
 import { isStaff } from "@/lib/admin";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const META_VERSION = process.env.FACEBOOK_API_VERSION || "v19.0";
+const META_VERSION = GRAPH_VERSION;
 const PRICE_PER_POST = 1;
 
 /**

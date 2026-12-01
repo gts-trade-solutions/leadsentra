@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
+import { GRAPH_VERSION } from "@/lib/metaApi";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const FB_VERSION = process.env.FACEBOOK_API_VERSION || "v19.0";
+const FB_VERSION = GRAPH_VERSION;
 
 function appBase(): string {
   return (
@@ -92,11 +93,16 @@ export async function GET(req: Request) {
   const pagesJson: any = await pagesResp.json().catch(() => ({}));
   const pages: any[] = Array.isArray(pagesJson?.data) ? pagesJson.data : [];
 
-  // Pick the first page (user can switch later via /api/facebook/pages/selected).
-  const firstPage = pages[0];
-  const selectedPageId = firstPage?.id ?? null;
-  const selectedPageName = firstPage?.name ?? null;
-  const pageAccessToken = firstPage?.access_token ?? null;
+  // Auto-select a Page. Prefer one that has an Instagram Business account
+  // linked, because Instagram can only post through such a Page — blindly
+  // taking pages[0] meant a user whose second Page carried the Instagram link
+  // connected "successfully" and then found Instagram reporting no linked
+  // account. The user can still switch via /api/social/facebook/select-page.
+  const preferred =
+    pages.find((p) => p.instagram_business_account?.id) ?? pages[0];
+  const selectedPageId = preferred?.id ?? null;
+  const selectedPageName = preferred?.name ?? null;
+  const pageAccessToken = preferred?.access_token ?? null;
 
   // 5) Upsert social_accounts row.
   const expiresAt = expiresInSec > 0 ? new Date(Date.now() + expiresInSec * 1000) : null;
