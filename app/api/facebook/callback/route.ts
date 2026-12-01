@@ -38,6 +38,25 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
+
+  // Meta redirects back with an `error` rather than a code when it refuses the
+  // login or the user cancels. Reporting "Missing code or state" for that told
+  // nobody anything — least of all when the refusal is a dashboard setting the
+  // user cannot see, which is the usual cause.
+  const oauthError = url.searchParams.get("error");
+  if (oauthError) {
+    const reason = url.searchParams.get("error_reason") || "";
+    const description = url.searchParams.get("error_description") || "";
+
+    if (oauthError === "access_denied" && reason === "user_denied") {
+      return backWithError("You cancelled the Facebook connection.");
+    }
+    return backWithError(
+      description ||
+        `Facebook refused the connection (${oauthError}). If it said "App not active", the Meta app is still in Development mode or its permissions are not approved for public use.`
+    );
+  }
+
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   if (!code || !state) return backWithError("Missing code or state");
