@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { getUser } from "@/lib/auth";
 import { resolveMailAccount, toImapConfig } from "@/lib/mailAccount";
-import { getReplyTarget, appendToSent, buildRfc822 } from "@/lib/imap";
+import { getReplyTarget, appendToSent, buildRfc822, listMessages } from "@/lib/imap";
+import {
+  isMessageWithinInboxCap,
+  outsideInboxCapResponse,
+  reserveSends,
+  releaseSends,
+  sendLimitResponse,
+} from "@/lib/accountLimits";
 import { sendEmail } from "@/lib/emailProvider";
 
 export const dynamic = "force-dynamic";
@@ -37,16 +44,32 @@ export async function POST(req: Request, { params }: { params: { uid: string } }
   const cfg = toImapConfig(row);
   const mailbox = typeof body.mailbox === "string" && body.mailbox.trim() ? body.mailbox.trim() : "INBOX";
 
+  // A demo account can only reply to the messages it is allowed to read.
+  const cap = await isMessageWithinInboxCap(session.id, uid, async (limit) => {
+    const msgs = await listMessages(cfg, { mailbox, limit });
+    return msgs.map((m) => m.uid);
+  });
+  if (!cap.allowed) return outsideInboxCapResponse(cap.limit);
+
+  // Claim one send from the account’s allowance BEFORE talking to the
+  // provider, and hand it back below if the send fails — the same
+  // claim-then-refund shape as chargeCredit/refundCredit in lib/credits.ts.
+  // Unrestricted accounts reserve nothing.
+  const reservation = await reserveSends(session.id, 1);
+  if (!reservation.ok) return sendLimitResponse(reservation);
+
   let target;
   try {
     target = await getReplyTarget(cfg, uid, mailbox);
   } catch (e: any) {
+    await releaseSends(session.id, reservation.reserved);
     return NextResponse.json(
       { error: e?.message || "Could not read the original message" },
       { status: 502 }
     );
   }
   if (!target || !target.fromAddress) {
+    await releaseSends(session.id, reservation.reserved);
     return NextResponse.json({ error: "Original sender not found" }, { status: 404 });
   }
 
@@ -82,6 +105,7 @@ export async function POST(req: Request, { params }: { params: { uid: string } }
       references,
     });
   } catch (e: any) {
+    await releaseSends(session.id, reservation.reserved);
     return NextResponse.json(
       { error: e?.message || "Failed to send reply" },
       { status: 502 }

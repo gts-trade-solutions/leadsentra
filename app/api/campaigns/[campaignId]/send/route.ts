@@ -7,6 +7,12 @@ import { withTracking, htmlToText, ensureEmailHtml, unsubscribeUrl } from "@/lib
 import { sendEmail } from "@/lib/emailProvider";
 import { loadSuppressionSet, isSuppressed } from "@/lib/suppressions";
 import { checkEmailDeliverable, domainOf } from "@/lib/emailValidation";
+import {
+  remainingSends,
+  reserveSends,
+  releaseSends,
+  sendLimitResponse,
+} from "@/lib/accountLimits";
 
 export const runtime = "nodejs"; // ensure NOT edge
 
@@ -53,7 +59,7 @@ export async function POST(
   }
 
   const body = (await req.json().catch(() => ({}))) as Body;
-  const limit = Math.min(Math.max(body.limit ?? 200, 1), 1000);
+  let limit = Math.min(Math.max(body.limit ?? 200, 1), 1000);
 
   const [campRows] = await db.execute(
     "SELECT id, user_id, subject, html, from_email, from_name, status, admin_bypass, low_signal FROM campaigns WHERE id = ? LIMIT 1",
@@ -97,6 +103,22 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  // DEMO ALLOWANCE. A demo account may only send what is left of its
+  // lifetime allowance, so the batch is trimmed to fit and the allowance is
+  // claimed BEFORE any recipient is marked sent — a batch that claimed rows
+  // first and checked after would strand them as sent-but-never-mailed.
+  // remainingSends() returns null for an unrestricted account, which is the
+  // path every real customer takes.
+  const allowance = await remainingSends(session.id);
+  // Math.max(..., 1) keeps the reservation below from asking for zero when the
+  // allowance is spent: asking for one and being refused is what produces the
+  // "you have used all N" message with the account's real figures in it.
+  if (allowance !== null) limit = Math.min(limit, Math.max(allowance, 1));
+  const reservation = await reserveSends(session.id, allowance === null ? 0 : limit);
+  if (!reservation.ok) return sendLimitResponse(reservation);
+  /** Reserved sends still unspent, handed back on every exit below. */
+  let unspent = reservation.reserved;
 
   await db.execute(
     "UPDATE campaigns SET status = 'sending', updated_at = NOW() WHERE id = ?",
@@ -147,6 +169,7 @@ export async function POST(
     await conn.commit();
   } catch (e: any) {
     await conn.rollback();
+    await releaseSends(session.id, unspent);
     return NextResponse.json(
       { error: e?.message || "Claim failed" },
       { status: 500 }
@@ -157,6 +180,7 @@ export async function POST(
 
   if (claimedIds.length === 0) {
     // Nothing left to send — likely a duplicate /send call after the queue drained.
+    await releaseSends(session.id, unspent);
     return NextResponse.json({ ok: true, sent: 0, failed: 0, skipped: 0, errors: [] });
   }
 
@@ -198,6 +222,7 @@ export async function POST(
           "UPDATE campaigns SET status = 'draft', updated_at = NOW() WHERE id = ?",
           [campaignId]
         );
+        await releaseSends(session.id, unspent);
         return NextResponse.json(
           {
             error: "INSUFFICIENT_CREDITS",
@@ -210,6 +235,7 @@ export async function POST(
         );
       }
       // Don't bury other DB errors
+      await releaseSends(session.id, unspent);
       return NextResponse.json(
         { error: msg || "Credit charge failed" },
         { status: 500 }
@@ -345,6 +371,11 @@ export async function POST(
       }
     }
   }
+
+  // Hand back the reserved sends the batch did not use: suppressed and
+  // dead-domain addresses never became mail, and a dry run sends nothing.
+  unspent = Math.max(0, reservation.reserved - sent);
+  await releaseSends(session.id, unspent);
 
   // Decide the final campaign status from real DB state.
   const [remRows] = await db.execute(

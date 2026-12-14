@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUser } from "@/lib/auth";
 import { resolveMailAccount, toImapConfig } from "@/lib/mailAccount";
 import { describeImapError, listMessages } from "@/lib/imap";
+import { cappedInboxLimit } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,7 +21,10 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "No mailbox connected", connected: false }, { status: 409 });
   }
 
-  const limit = Number(url.searchParams.get("limit") || 50);
+  // A demo account is capped at the newest few messages. cappedInboxLimit
+  // hands back whatever was asked for when the account has no cap, so this
+  // changes nothing for a normal user.
+  const limit = await cappedInboxLimit(session.id, Number(url.searchParams.get("limit") || 50));
   const search = url.searchParams.get("search") || "";
   const mailbox = url.searchParams.get("mailbox") || "INBOX";
 

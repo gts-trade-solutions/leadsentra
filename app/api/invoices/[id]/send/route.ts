@@ -8,6 +8,7 @@ import { generateInvoicePdf } from "@/lib/invoicePdf";
 import { buildInvoiceEmail } from "@/lib/invoiceEmail";
 import { sendEmail } from "@/lib/emailProvider";
 import { readPublicFile } from "@/lib/invoiceUpload";
+import { reserveSends, releaseSends, sendLimitResponse } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -173,6 +174,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     message: typeof body.message === "string" ? body.message : undefined,
   });
 
+  // One claim against a demo account’s allowance, regardless of how many
+  // addresses the invoice goes to: it is one message with one PDF.
+  const reservation = await reserveSends(session.id, 1);
+  if (!reservation.ok) return sendLimitResponse(reservation);
+
   try {
     const res = await sendEmail({
       to: recipients,
@@ -213,6 +219,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       from_matches_invoice: sender.matchesInvoice,
     });
   } catch (e: any) {
+    await releaseSends(session.id, reservation.reserved);
     console.error("[invoices] send failed", e);
     return NextResponse.json(
       { error: e?.message || "Failed to send the invoice email." },

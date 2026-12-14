@@ -9,12 +9,27 @@ import {
   useState,
 } from "react";
 
+/** Caps on a restricted (demo) account; null for every ordinary account. */
+export type AccountLimitsView = {
+  /** Most inbox messages the account may list and open. null = no cap. */
+  inbox_limit: number | null;
+  /** Lifetime cap on emails sent. null = no cap. */
+  send_limit: number | null;
+  sends_used: number;
+  sends_remaining: number | null;
+  /** Allowed /portal page keys; null = every page. */
+  pages: string[] | null;
+} | null;
+
 export type AuthUser = {
   id: string;
   email: string;
   full_name?: string | null;
   role: string;
   email_verified?: boolean | number | null;
+  /** Moderator page allowlist. null = inherit (allow all). */
+  page_access?: string[] | null;
+  limits?: AccountLimitsView;
 } | null;
 
 type AuthCtx = {

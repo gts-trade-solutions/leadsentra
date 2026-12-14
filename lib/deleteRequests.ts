@@ -339,6 +339,7 @@ export async function deleteUserAccount(userId: string): Promise<ExecOutcome> {
     await conn.execute("DELETE FROM unlocked_contacts WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM contacts_unlocks WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM company_assets_unlocks WHERE user_id = ?", [userId]);
+    await conn.execute("DELETE FROM account_limits WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM email_identities WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM email_verification_tokens WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", [userId]);

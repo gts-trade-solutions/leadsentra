@@ -13,6 +13,7 @@ import { resolveBlocksForOffer } from "@/lib/offerTemplatesRepo";
 import { generateOfferPdf } from "@/lib/offerPdf";
 import { createProformaInvoice } from "@/lib/invoiceCreate";
 import { sendEmail } from "@/lib/emailProvider";
+import { reserveSends, releaseSends, sendLimitResponse } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -104,6 +105,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     `<p>We look forward to your response.</p>`;
   const text = `Dear ${who},\n\n${intro ? intro + "\n\n" : ""}Please find attached our offer ${offer.offer_number} for the proposed route survey.\n\nWe look forward to your response.`;
 
+  // Claim one send from a demo account’s allowance. No-op for everyone else.
+  const reservation = await reserveSends(session.id, 1);
+  if (!reservation.ok) return sendLimitResponse(reservation);
+
   try {
     await sendEmail({
       to,
@@ -121,6 +126,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       ],
     });
   } catch (e: any) {
+    await releaseSends(session.id, reservation.reserved);
     console.error("[offers] send failed", e);
     return NextResponse.json({ error: e?.message || "Failed to send the offer email." }, { status: 502 });
   }

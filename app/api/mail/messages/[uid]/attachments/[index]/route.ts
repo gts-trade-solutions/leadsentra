@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getUser } from "@/lib/auth";
 import { resolveMailAccount, toImapConfig } from "@/lib/mailAccount";
-import { getAttachment } from "@/lib/imap";
+import { getAttachment, listMessages } from "@/lib/imap";
+import { isMessageWithinInboxCap, outsideInboxCapResponse } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,8 +30,18 @@ export async function GET(
 
   const mailbox = url.searchParams.get("mailbox") || "INBOX";
 
+  const cfg = toImapConfig(row);
+
+  // A demo account may only pull attachments off the messages it is
+  // allowed to read — otherwise the attachment URL is a way around the cap.
+  const cap = await isMessageWithinInboxCap(session.id, uid, async (limit) => {
+    const msgs = await listMessages(cfg, { mailbox, limit });
+    return msgs.map((m) => m.uid);
+  });
+  if (!cap.allowed) return outsideInboxCapResponse(cap.limit);
+
   try {
-    const att = await getAttachment(toImapConfig(row), uid, index, mailbox);
+    const att = await getAttachment(cfg, uid, index, mailbox);
     if (!att) return NextResponse.json({ error: "Attachment not found" }, { status: 404 });
 
     // Sanitise the filename for the Content-Disposition header.

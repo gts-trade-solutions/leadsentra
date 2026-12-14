@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+// Create (or re-point) the demo login: a normal account that may read only the
+// newest few inbox messages, send only a handful of emails ever, and open only
+// the portal pages it needs.
+//
+// Usage:
+//   node scripts/create-demo-user.mjs demo@yourdomain.com
+//   node scripts/create-demo-user.mjs demo@yourdomain.com 'ChosenPassw0rd!'
+//   node scripts/create-demo-user.mjs demo@yourdomain.com --inbox 10 --send 5 \
+//        --pages inbox,contacts,campaigns --name 'Demo User'
+//   node scripts/create-demo-user.mjs demo@yourdomain.com --reset
+//
+// With no password the script generates one and prints it. That print is the
+// only time it is shown — the column stores a bcrypt hash, so a lost password
+// means re-running with --reset-password, not recovering the old one.
+//
+// --reset           puts the send allowance back to 0 used, so the same demo
+//                   login can be handed to the next person.
+// --reset-password  issues a fresh password for an existing demo account.
+//
+// Safe to re-run: an existing account keeps its id (and anything attached to
+// it) and only has its limits re-applied.
+//
+// Reads MYSQL_* from .env.local / .env in the project root, like the other
+// scripts in this folder.
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { randomUUID, randomBytes } from "node:crypto";
+import mysql from "mysql2/promise";
+import bcrypt from "bcryptjs";
+
+function loadDotEnv(path) {
+  try {
+    const text = readFileSync(path, "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (!m) continue;
+      let v = m[2];
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (!(m[1] in process.env)) process.env[m[1]] = v;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+loadDotEnv(resolve(process.cwd(), ".env.local"));
+loadDotEnv(resolve(process.cwd(), ".env"));
+
+if (!process.env.MYSQL_USER) {
+  console.error("No MYSQL_USER found. Run from the repo root, where .env.local or .env lives.");
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// Arguments
+// ---------------------------------------------------------------------------
+const argv = process.argv.slice(2);
+const flags = new Map();
+const positional = [];
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a.startsWith("--")) {
+    const key = a.slice(2);
+    const valueless = ["reset", "reset-password", "allow-weak-password", "help"];
+    if (valueless.includes(key)) flags.set(key, true);
+    else flags.set(key, argv[++i]);
+  } else {
+    positional.push(a);
+  }
+}
+
+const email = (positional[0] || "").trim().toLowerCase();
+if (!email || flags.has("help")) {
+  console.error(
+    "Usage: node scripts/create-demo-user.mjs <email> [password] " +
+      "[--inbox 10] [--send 5] [--pages inbox,contacts,campaigns] [--name 'Demo User'] " +
+      "[--reset] [--reset-password] [--allow-weak-password]"
+  );
+  process.exit(1);
+}
+if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  console.error(`'${email}' is not a valid email address.`);
+  process.exit(1);
+}
+
+const inboxLimit = Number(flags.get("inbox") ?? 10);
+const sendLimit = Number(flags.get("send") ?? 5);
+if (!Number.isFinite(inboxLimit) || inboxLimit < 1 || !Number.isFinite(sendLimit) || sendLimit < 0) {
+  console.error("--inbox must be 1 or more and --send 0 or more.");
+  process.exit(1);
+}
+
+// Keep this list in step with PORTAL_PAGE_KEYS in lib/accountLimits.ts. A key
+// the app does not know would silently allow nothing.
+const KNOWN_PAGES = [
+  "activity", "ai-intelligence", "analytics", "billing", "campaigns",
+  "catalogues", "cms", "companies", "company-access", "contact-id-manager",
+  "contacts", "crm-automation", "data-intelligence", "data-marketplace",
+  "enterprise", "import-failures", "inbox", "integrations", "invoices",
+  "marketing", "mobile", "multi-channel", "offer-analytics", "offers",
+  "orders", "pipeline", "platform-admin", "reporting", "scalability",
+  "sequences", "settings", "share-close", "support", "users-roles",
+];
+const pages = String(flags.get("pages") ?? "inbox,contacts,campaigns")
+  .split(",")
+  .map((p) => p.trim())
+  .filter(Boolean);
+const unknownPages = pages.filter((p) => !KNOWN_PAGES.includes(p));
+if (unknownPages.length) {
+  console.error(`Unknown page key(s): ${unknownPages.join(", ")}`);
+  console.error(`Known keys: ${KNOWN_PAGES.join(", ")}`);
+  process.exit(1);
+}
+if (pages.includes("platform-admin")) {
+  console.error("Refusing to grant 'platform-admin' to a demo account.");
+  process.exit(1);
+}
+
+// Generated passwords satisfy lib/password.ts: length plus upper, lower,
+// digit and symbol. The symbols avoid quotes and backslashes so the password
+// survives being pasted into a shell, a chat message or an email.
+function generatePassword() {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghijkmnopqrstuvwxyz";
+  const digits = "23456789";
+  const symbols = "!@#$%*?-_+=";
+  const all = upper + lower + digits + symbols;
+  const pick = (set) => set[randomBytes(1)[0] % set.length];
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < 16) chars.push(pick(all));
+  // Fisher-Yates, so the guaranteed characters are not always in front.
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomBytes(1)[0] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
+
+// Mirrors validatePassword() in lib/password.ts. A demo login is handed out
+// more widely than any other, so it is held to the same bar the signup form
+// enforces rather than a lower one.
+function passwordProblem(pw) {
+  if (pw.length < 12) return "must be at least 12 characters";
+  if (!/[a-z]/.test(pw)) return "must contain a lowercase letter";
+  if (!/[A-Z]/.test(pw)) return "must contain an uppercase letter";
+  if (!/[0-9]/.test(pw)) return "must contain a number";
+  return null;
+}
+
+const givenPassword = positional[1];
+const wantsNewPassword = !!givenPassword || flags.has("reset-password");
+const password = givenPassword || generatePassword();
+
+if (givenPassword) {
+  const problem = passwordProblem(givenPassword);
+  if (problem && !flags.has("allow-weak-password")) {
+    console.error(`That password ${problem}.`);
+    console.error("Omit it and one will be generated, or pass --allow-weak-password to use it anyway.");
+    process.exit(1);
+  }
+  if (problem) {
+    // Deliberate: a memorable password for a demo that gets read aloud. The
+    // account is capped on every side, but it can still read whatever
+    // mailbox is connected to it — so connect a mailbox with nothing
+    // confidential in it, and treat this login as public.
+    console.warn(`WARNING: this password ${problem} — below the bar the signup form enforces.`);
+    console.warn("         Anyone who guesses it can read this account's connected mailbox.");
+  }
+}
+const fullName = flags.get("name") ?? "Demo User";
+
+const conn = await mysql.createConnection({
+  host: process.env.MYSQL_HOST,
+  port: Number(process.env.MYSQL_PORT || 3306),
+  user: process.env.MYSQL_USER,
+  password: process.env.MYSQL_PASSWORD,
+  database: process.env.MYSQL_DATABASE,
+});
+
+try {
+  await conn.execute(`
+    CREATE TABLE IF NOT EXISTS account_limits (
+      user_id     VARCHAR(64)   NOT NULL,
+      inbox_limit INT           NULL,
+      send_limit  INT           NULL,
+      sends_used  INT           NOT NULL DEFAULT 0,
+      pages       TEXT          NULL,
+      note        VARCHAR(255)  NULL,
+      created_at  TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at  TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
+  const [existingRows] = await conn.execute(
+    "SELECT id, email, role FROM users WHERE LOWER(email) = ? LIMIT 1",
+    [email]
+  );
+  let user = existingRows[0] || null;
+  let created = false;
+
+  if (user && user.role !== "user") {
+    console.error(
+      `'${email}' is a '${user.role}' account. Refusing to cap a staff login — ` +
+        "pick another address, or demote it first with scripts/promote-admin.mjs."
+    );
+    process.exit(2);
+  }
+
+  if (!user) {
+    const id = randomUUID();
+    const hash = await bcrypt.hash(password, 10);
+    // email_verified = 1 so the demo login works without an OTP round-trip.
+    await conn.execute(
+      `INSERT INTO users (id, email, password_hash, full_name, role, email_verified)
+       VALUES (?, ?, ?, ?, 'user', 1)`,
+      [id, email, hash, fullName]
+    );
+    // Wallet rows so spend_credit() has something to debit, like the admin
+    // "create user" route does. Balance 0: a demo account spends no credits.
+    await conn.execute("INSERT IGNORE INTO credits_wallets (user_id, balance) VALUES (?, 0)", [id]);
+    await conn.execute("INSERT IGNORE INTO wallet (user_id, balance) VALUES (?, 0)", [id]).catch(() => {});
+    user = { id, email, role: "user" };
+    created = true;
+  } else if (wantsNewPassword) {
+    const hash = await bcrypt.hash(password, 10);
+    await conn.execute(
+      "UPDATE users SET password_hash = ?, email_verified = 1, updated_at = NOW() WHERE id = ?",
+      [hash, user.id]
+    );
+  }
+
+  // --reset on an existing account means "hand the allowance back"; a fresh
+  // account starts at 0 used anyway.
+  const resetSends = created || flags.has("reset");
+  await conn.execute(
+    `INSERT INTO account_limits (user_id, inbox_limit, send_limit, sends_used, pages, note)
+     VALUES (?, ?, ?, 0, ?, 'Demo account')
+     ON DUPLICATE KEY UPDATE
+       inbox_limit = VALUES(inbox_limit),
+       send_limit  = VALUES(send_limit),
+       pages       = VALUES(pages),
+       note        = VALUES(note)
+       ${resetSends ? ", sends_used = 0" : ""}`,
+    [user.id, inboxLimit, sendLimit, JSON.stringify(pages)]
+  );
+
+  const [limitRows] = await conn.execute(
+    "SELECT inbox_limit, send_limit, sends_used FROM account_limits WHERE user_id = ? LIMIT 1",
+    [user.id]
+  );
+  const limits = limitRows[0] || {};
+
+  console.log("");
+  console.log(created ? "Created demo account" : "Updated demo account");
+  console.log("  email        " + email);
+  if (wantsNewPassword || created) {
+    console.log("  password     " + password + "   <- shown once, store it now");
+  } else {
+    console.log("  password     unchanged (pass one, or --reset-password, to issue a new one)");
+  }
+  console.log("  user id      " + user.id);
+  console.log("  role         user");
+  console.log("  can read     the " + limits.inbox_limit + " newest inbox messages");
+  console.log(
+    "  can send     " + limits.send_limit + " emails in total (" +
+      limits.sends_used + " used, " +
+      Math.max(0, Number(limits.send_limit) - Number(limits.sends_used)) + " left)"
+  );
+  console.log("  can open     /portal/" + pages.join(", /portal/"));
+  console.log("");
+  console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
+  console.log("Reset the send allowance later with: node scripts/create-demo-user.mjs " + email + " --reset");
+  console.log("");
+} finally {
+  await conn.end();
+}

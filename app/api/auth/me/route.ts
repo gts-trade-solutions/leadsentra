@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUser, findUserById } from "@/lib/auth";
 import { getModeratorPages } from "@/lib/modPageAccess";
+import { getAccountLimits } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 
@@ -17,5 +18,29 @@ export async function GET() {
   if (user.role === "moderator") {
     page_access = await getModeratorPages(user.id);
   }
-  return NextResponse.json({ user: { ...user, page_access } });
+  // Restrictions on a demo account: AuthGuard uses `pages` to keep the
+  // account out of the rest of the portal, and the inbox uses the send
+  // figures to tell the person how much of the allowance is left. These are
+  // a convenience for the UI — every one of them is also enforced server
+  // side, in lib/accountLimits.ts and the routes that call it.
+  const limits = await getAccountLimits(user.id);
+
+  return NextResponse.json({
+    user: {
+      ...user,
+      page_access,
+      limits: limits
+        ? {
+            inbox_limit: limits.inboxLimit,
+            send_limit: limits.sendLimit,
+            sends_used: limits.sendsUsed,
+            sends_remaining:
+              limits.sendLimit == null
+                ? null
+                : Math.max(0, limits.sendLimit - limits.sendsUsed),
+            pages: limits.pages,
+          }
+        : null,
+    },
+  });
 }

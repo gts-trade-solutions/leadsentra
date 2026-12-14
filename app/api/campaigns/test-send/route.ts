@@ -4,6 +4,7 @@ import { getUser } from "@/lib/auth";
 import { isEmailShape } from "@/lib/suppressions";
 import { sendEmail } from "@/lib/emailProvider";
 import { ensureEmailHtml, htmlToText, unsubscribeUrl } from "@/lib/emailTracking";
+import { reserveSends, releaseSends, sendLimitResponse } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -64,6 +65,12 @@ export async function POST(req: Request) {
     );
   }
 
+  // A test send is a real email leaving the account, so it comes out of a
+  // demo account’s allowance like any other. Unrestricted accounts reserve
+  // nothing and this is a no-op.
+  const reservation = await reserveSends(session.id, 1);
+  if (!reservation.ok) return sendLimitResponse(reservation);
+
   const baseUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
 
   // Render the body the same way the real send does, minus the per-recipient
@@ -87,6 +94,7 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ ok: true, to, from: identity.email, messageId: res.id });
   } catch (e: any) {
+    await releaseSends(session.id, reservation.reserved);
     console.error("[campaigns] test send failed", e);
     return NextResponse.json(
       { error: e?.message || "Could not send the test email." },
