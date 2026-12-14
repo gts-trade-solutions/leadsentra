@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { isStaff } from "@/lib/admin";
 import { companyGate, companyUnlockPrice } from "@/lib/accountLimits";
+import { canReachCompany } from "@/lib/memberships";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -41,15 +42,17 @@ export async function POST(
   if (!company) {
     return NextResponse.json({ error: "Company not found" }, { status: 404 });
   }
-  if (
-    !isStaff(session.role) &&
-    company.user_id !== null &&
-    company.user_id !== session.id
-  ) {
-    return NextResponse.json({ error: "Company not found" }, { status: 404 });
-  }
-
   const gate = await companyGate(session.id);
+
+  // Only what the account's own catalogue holds can be bought. A demo set to
+  // catalogue = "all" is browsing the whole book, so for it that is any company
+  // that exists; for everyone else it is the rows the list would have shown.
+  if (!isStaff(session.role) && gate?.scope !== "all") {
+    const reachable = await canReachCompany(session.id, companyId);
+    if (!reachable) {
+      return NextResponse.json({ error: "Company not found" }, { status: 404 });
+    }
+  }
 
   // An unrestricted account has nothing to unlock: every company it can see is
   // already open, and charging it would be taking credits for nothing.

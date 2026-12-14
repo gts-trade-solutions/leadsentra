@@ -64,6 +64,20 @@ export type AccountLimits = {
   sendsUsed: number;
   /** Companies openable without paying credits. null = no cap. */
   companyLimit: number | null;
+  /**
+   * Which companies are in this account's catalogue at all.
+   *
+   *   "own" — only what any user of this app sees: its own rows, global rows,
+   *     and companies it is an approved member of. The default, and the only
+   *     value that exposes nothing a normal account could not already see.
+   *
+   *   "all" — every company in the database, locked except the free allowance.
+   *     An explicit opt-in, because it means a shared demo password shows the
+   *     name, industry, size and town of every company any customer has
+   *     loaded, and sells their contacts to whoever holds the credits. Set it
+   *     only for a demo whose catalogue is MEANT to be the whole book.
+   */
+  catalogue: "own" | "all";
   /** Lifetime cap on campaign runs. null = no cap. */
   campaignLimit: number | null;
   campaignsUsed: number;
@@ -131,6 +145,7 @@ async function ensureSchema(): Promise<void> {
     ["company_limit", "ADD COLUMN company_limit INT NULL AFTER sends_used"],
     ["campaign_limit", "ADD COLUMN campaign_limit INT NULL AFTER company_limit"],
     ["campaigns_used", "ADD COLUMN campaigns_used INT NOT NULL DEFAULT 0 AFTER campaign_limit"],
+    ["catalogue", "ADD COLUMN catalogue VARCHAR(16) NULL AFTER campaigns_used"],
   ];
   for (const [name, clause] of additions) {
     if (have.has(name)) continue;
@@ -164,7 +179,7 @@ export async function getAccountLimits(userId: string): Promise<AccountLimits | 
   await ensureAccountLimitsTable();
   const [rows] = await db.execute(
     `SELECT user_id, inbox_limit, send_limit, sends_used,
-            company_limit, campaign_limit, campaigns_used, pages, note
+            company_limit, campaign_limit, campaigns_used, catalogue, pages, note
        FROM account_limits WHERE user_id = ? LIMIT 1`,
     [userId]
   );
@@ -176,6 +191,7 @@ export async function getAccountLimits(userId: string): Promise<AccountLimits | 
     sendLimit: toInt(row.send_limit),
     sendsUsed: Number(row.sends_used || 0),
     companyLimit: toInt(row.company_limit),
+    catalogue: String(row.catalogue || "own") === "all" ? "all" : "own",
     campaignLimit: toInt(row.campaign_limit),
     campaignsUsed: Number(row.campaigns_used || 0),
     pages: parsePages(row.pages),
@@ -195,6 +211,7 @@ export async function setAccountLimits(
     sendLimit?: number | null;
     sendsUsed?: number;
     companyLimit?: number | null;
+    catalogue?: "own" | "all";
     campaignLimit?: number | null;
     campaignsUsed?: number;
     pages?: PortalPageKey[] | string[] | null;
@@ -222,6 +239,7 @@ export async function setAccountLimits(
   if (patch.sendLimit !== undefined)     { sets.push("send_limit = ?");     vals.push(patch.sendLimit); }
   if (patch.sendsUsed !== undefined)     { sets.push("sends_used = ?");     vals.push(Math.max(0, Math.floor(patch.sendsUsed))); }
   if (patch.companyLimit !== undefined)  { sets.push("company_limit = ?");  vals.push(patch.companyLimit); }
+  if (patch.catalogue !== undefined)     { sets.push("catalogue = ?");      vals.push(patch.catalogue === "all" ? "all" : "own"); }
   if (patch.campaignLimit !== undefined) { sets.push("campaign_limit = ?"); vals.push(patch.campaignLimit); }
   if (patch.campaignsUsed !== undefined) { sets.push("campaigns_used = ?"); vals.push(Math.max(0, Math.floor(patch.campaignsUsed))); }
   if (pagesJson !== undefined)           { sets.push("pages = ?");          vals.push(pagesJson); }
@@ -230,8 +248,8 @@ export async function setAccountLimits(
   await db.execute(
     `INSERT INTO account_limits
        (user_id, inbox_limit, send_limit, sends_used,
-        company_limit, campaign_limit, campaigns_used, pages, note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        company_limit, catalogue, campaign_limit, campaigns_used, pages, note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE ${sets.length ? sets.join(", ") : "user_id = user_id"}`,
     [
       userId,
@@ -239,6 +257,7 @@ export async function setAccountLimits(
       patch.sendLimit ?? null,
       Math.max(0, Math.floor(patch.sendsUsed ?? 0)),
       patch.companyLimit ?? null,
+      patch.catalogue === "all" ? "all" : "own",
       patch.campaignLimit ?? null,
       Math.max(0, Math.floor(patch.campaignsUsed ?? 0)),
       pagesJson ?? null,
@@ -577,6 +596,8 @@ export async function companyUnlockPrice(): Promise<number> {
 export type CompanyGate = {
   /** The cap in force, for the "10 of 28" line in the UI. */
   limit: number;
+  /** Which companies are in the catalogue — see AccountLimits.catalogue. */
+  scope: "own" | "all";
   /** Price of opening one more. */
   price: number;
   /** Company ids the account may open: its free allowance plus what it paid for. */
@@ -626,6 +647,7 @@ export async function companyGate(userId: string): Promise<CompanyGate | null> {
 
   return {
     limit,
+    scope: limits.catalogue,
     price: await companyUnlockPrice(),
     open,
     freeUsed,

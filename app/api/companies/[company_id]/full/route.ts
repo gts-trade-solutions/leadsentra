@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { isStaff } from "@/lib/admin";
-import { guardCompanyView } from "@/lib/accountLimits";
+import { companyGate, guardCompanyView } from "@/lib/accountLimits";
+import { canReachCompany } from "@/lib/memberships";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,6 +19,18 @@ export async function GET(
 
   const company_id = decodeURIComponent(params.company_id);
   const staffBypass = isStaff(session.role);
+
+  // Is this company in reach at all? This route selected on company_id alone,
+  // so every signed-in account could read every company's address, phones and
+  // emails by typing an id. A demo whose catalogue is the whole book is the one
+  // account that reaches past its own rows, and the lock below is what holds it.
+  const gate = await companyGate(session.id);
+  if (!staffBypass && gate?.scope !== "all") {
+    const reachable = await canReachCompany(session.id, company_id);
+    if (!reachable) {
+      return NextResponse.json({ error: "Company not found" }, { status: 404 });
+    }
+  }
 
   // Capping the LIST alone would be theatre: this route takes the id straight
   // from the URL, so a locked company's phone numbers and addresses would come

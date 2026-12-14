@@ -105,6 +105,43 @@ export async function accessibleCompanyFilter(
   };
 }
 
+/**
+ * Is this company in a user's reach at all?
+ *
+ * The same rule the companies LIST applies, for the routes that take a company
+ * id from the URL: a company the user owns, a global one (user_id IS NULL), or
+ * one they are an approved member of. Staff pass their own check before calling
+ * this.
+ *
+ * It exists because /api/companies/[company_id]/full had no ownership rule of
+ * any kind: it selected on company_id alone, so any signed-in account could
+ * read any company's address, phone numbers, email addresses, socials and
+ * notes by typing its id — rows the list would never have shown them. Routes
+ * that read one row by id need the list's rule spelled out, because they do
+ * not inherit it.
+ *
+ * Returns false for a company that does not exist, so callers can answer 404
+ * without a second query and without telling a stranger which ids are real.
+ */
+export async function canReachCompany(userId: string, companyId: string): Promise<boolean> {
+  const [rows] = await db.execute(
+    `SELECT 1 FROM companies
+      WHERE company_id = ?
+        AND (user_id = ? OR user_id IS NULL)
+      LIMIT 1`,
+    [companyId, userId]
+  );
+  if ((rows as any[]).length) return true;
+
+  const [member] = await db.execute(
+    `SELECT 1 FROM company_memberships
+      WHERE user_id = ? AND company_id = ? AND status = 'approved'
+      LIMIT 1`,
+    [userId, companyId]
+  );
+  return (member as any[]).length > 0;
+}
+
 /** Company ids the user is an approved member of. */
 export async function getApprovedCompanyIds(userId: string): Promise<string[]> {
   const [rows] = await db.execute(

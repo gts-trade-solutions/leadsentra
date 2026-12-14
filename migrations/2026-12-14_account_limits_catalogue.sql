@@ -11,6 +11,12 @@
 --   campaign_limit  how many campaigns it may ever send. Counted in RUNS, not
 --                   recipients: "send 3 campaigns" is three sends of a
 --                   campaign, whatever each one's audience is.
+--   catalogue       'own' (default) or 'all'. 'all' puts every company in the
+--                   database in the account's catalogue, locked except the
+--                   free allowance, so a demo can show the size of the book it
+--                   is selling access to. An explicit opt-in: it means a
+--                   shared demo password shows the name, industry, size and
+--                   town of every company any customer has loaded.
 --
 -- Idempotent: every ALTER is guarded by an information_schema lookup, so
 -- re-running it is safe.
@@ -54,7 +60,15 @@ SET @sql := IF(@col=0,
   'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 4. Which companies an account has paid to open.
+-- 4. catalogue — whose companies are in this account's catalogue.
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA=@s AND TABLE_NAME='account_limits' AND COLUMN_NAME='catalogue');
+SET @sql := IF(@col=0,
+  'ALTER TABLE account_limits ADD COLUMN catalogue VARCHAR(16) NULL AFTER campaigns_used',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 5. Which companies an account has paid to open.
 --
 -- A separate table rather than another `asset` in company_assets_unlocks:
 -- that table's key column is named contact_id while holding a company id (see
@@ -68,5 +82,5 @@ CREATE TABLE IF NOT EXISTS company_view_unlocks (
   KEY idx_company_view_unlocks_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 5. What opening one costs. INSERT IGNORE so an admin's own price survives.
+-- 6. What opening one costs. INSERT IGNORE so an admin's own price survives.
 INSERT IGNORE INTO credits_prices (feature, price) VALUES ('company_unlock', 5);

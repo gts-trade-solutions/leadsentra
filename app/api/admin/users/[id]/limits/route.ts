@@ -45,6 +45,7 @@ function view(limits: Awaited<ReturnType<typeof getAccountLimits>>) {
     sends_remaining:
       limits.sendLimit == null ? null : Math.max(0, limits.sendLimit - limits.sendsUsed),
     company_limit: limits.companyLimit,
+    catalogue: limits.catalogue,
     campaign_limit: limits.campaignLimit,
     campaigns_used: limits.campaignsUsed,
     campaigns_remaining:
@@ -84,6 +85,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
  *   inbox_limit:     number | null   — null lifts the inbox cap
  *   send_limit:      number | null   — null lifts the send cap
  *   company_limit:   number | null   — null unlocks the whole catalogue
+ *   catalogue:       "own" | "all"   — "all" puts every company in the
+ *                                      database in the catalogue, locked
  *   campaign_limit:  number | null   — null lifts the cap on campaign runs
  *   pages:           string[] | null — null allows every page
  *   note:            string | null
@@ -163,6 +166,17 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       }
     }
     patch.pages = body.pages;
+  }
+
+  if (body?.catalogue !== undefined) {
+    const v = String(body.catalogue).trim().toLowerCase();
+    if (v !== "own" && v !== "all") {
+      return NextResponse.json(
+        { error: "catalogue must be 'own' or 'all'." },
+        { status: 400 }
+      );
+    }
+    patch.catalogue = v as "own" | "all";
   }
 
   if (body?.note !== undefined) {

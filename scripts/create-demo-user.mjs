@@ -19,6 +19,14 @@
 // --companies N     the account opens N companies for free; the rest of its
 //                   catalogue shows as locked rows that cost credits to open.
 //                   Pass 'all' to lock nothing.
+// --catalogue own   (default) the catalogue is what any account sees: its own
+//                   companies, global ones, and ones it is a member of.
+// --catalogue all   the catalogue is EVERY company in the database, locked
+//                   except the free allowance. Read that again before using
+//                   it: a shared demo password then shows the name, industry,
+//                   size and town of every company your customers have loaded,
+//                   and whoever holds the credits can buy their contacts.
+//                   Use it when the catalogue is MEANT to be the whole book.
 // --campaigns N     N campaign SENDS in total, whatever each one's audience is.
 //                   Pass 'all' to lift the cap. Each run's audience is trimmed
 //                   to --send, so three campaigns cannot mean three blasts at
@@ -138,6 +146,13 @@ function capFlag(name, fallback) {
   return Math.floor(n);
 }
 const companyLimit = capFlag("companies", 10);
+
+const catalogueRaw = flags.get("catalogue");
+if (catalogueRaw !== undefined && !["own", "all"].includes(String(catalogueRaw).trim().toLowerCase())) {
+  console.error("--catalogue must be 'own' or 'all'.");
+  process.exit(1);
+}
+const catalogue = catalogueRaw === undefined ? null : String(catalogueRaw).trim().toLowerCase();
 const campaignLimit = capFlag("campaigns", 3);
 
 if (!Number.isFinite(inboxLimit) || inboxLimit < 1 || !Number.isFinite(sendLimit) || sendLimit < 0) {
@@ -268,6 +283,7 @@ try {
     ["company_limit", "ADD COLUMN company_limit INT NULL AFTER sends_used"],
     ["campaign_limit", "ADD COLUMN campaign_limit INT NULL AFTER company_limit"],
     ["campaigns_used", "ADD COLUMN campaigns_used INT NOT NULL DEFAULT 0 AFTER campaign_limit"],
+    ["catalogue", "ADD COLUMN catalogue VARCHAR(16) NULL AFTER campaigns_used"],
   ]) {
     if (haveCols.has(name)) continue;
     await conn.execute("ALTER TABLE account_limits " + clause);
@@ -289,7 +305,8 @@ try {
       `SELECT u.id, u.email, u.full_name, u.role, u.email_verified,
               w.balance AS credits,
               a.inbox_limit, a.send_limit, a.sends_used, a.pages,
-              a.company_limit, a.campaign_limit, a.campaigns_used,
+              a.company_limit, a.campaign_limit, a.campaigns_used, a.catalogue,
+              (SELECT COUNT(*) FROM companies) AS all_companies,
               (SELECT COUNT(*) FROM company_view_unlocks v WHERE v.user_id = u.id) AS unlocked_companies,
               (SELECT COUNT(*) FROM companies c WHERE c.user_id = u.id) AS owned_companies
          FROM users u
@@ -321,9 +338,13 @@ try {
       console.log("  can read     the " + r.inbox_limit + " newest inbox messages");
       console.log("  can send     " + r.send_limit + " emails in total (" + r.sends_used +
         " used, " + Math.max(0, Number(r.send_limit) - Number(r.sends_used)) + " left)");
+      const shownCatalogue = r.catalogue === "all" ? r.all_companies : r.owned_companies;
+      console.log("  catalogue    " + (r.catalogue === "all"
+        ? "EVERY company in the database (" + r.all_companies + ")"
+        : "its own companies only (" + r.owned_companies + ")"));
       console.log("  can view     " + (r.company_limit == null
         ? "every company it can see (no company lock)"
-        : r.company_limit + " companies free of " + r.owned_companies +
+        : r.company_limit + " companies free of " + shownCatalogue +
           " in its catalogue (" + r.unlocked_companies + " more unlocked with credits)"));
       console.log("  can run      " + (r.campaign_limit == null
         ? "any number of campaigns"
@@ -424,6 +445,7 @@ try {
   if (flags.has("inbox")) { updateSets.push("inbox_limit = ?"); updateVals.push(inboxLimit); }
   if (flags.has("send")) { updateSets.push("send_limit = ?"); updateVals.push(sendLimit); }
   if (flags.has("companies")) { updateSets.push("company_limit = ?"); updateVals.push(companyLimit); }
+  if (flags.has("catalogue")) { updateSets.push("catalogue = ?"); updateVals.push(catalogue); }
   if (flags.has("campaigns")) { updateSets.push("campaign_limit = ?"); updateVals.push(campaignLimit); }
   if (flags.has("pages")) { updateSets.push("pages = ?"); updateVals.push(allPages ? null : JSON.stringify(pages)); }
   if (resetSends) { updateSets.push("sends_used = 0"); updateSets.push("campaigns_used = 0"); }
@@ -438,14 +460,15 @@ try {
     // what re-running a setup script has to mean if it is safe to re-run at
     // all. A new row still gets the defaults from the VALUES list.
     `INSERT INTO account_limits
-       (user_id, inbox_limit, send_limit, sends_used, company_limit, campaign_limit, campaigns_used, pages, note)
-     VALUES (?, ?, ?, 0, ?, ?, 0, ?, 'Demo account')
+       (user_id, inbox_limit, send_limit, sends_used, company_limit, catalogue, campaign_limit, campaigns_used, pages, note)
+     VALUES (?, ?, ?, 0, ?, ?, ?, 0, ?, 'Demo account')
      ON DUPLICATE KEY UPDATE ${updateSets.length ? updateSets.join(", ") : "user_id = user_id"}`,
     [
       user.id,
       inboxLimit,
       sendLimit,
       companyLimit,
+      catalogue ?? "own",
       campaignLimit,
       allPages ? null : JSON.stringify(pages),
       ...updateVals,
@@ -488,7 +511,7 @@ try {
 
   const [limitRows] = await conn.execute(
     `SELECT inbox_limit, send_limit, sends_used, pages,
-            company_limit, campaign_limit, campaigns_used
+            company_limit, campaign_limit, campaigns_used, catalogue
        FROM account_limits WHERE user_id = ? LIMIT 1`,
     [user.id]
   );
@@ -504,6 +527,8 @@ try {
     [user.id]
   );
   const paidCompanies = Number(paidRows[0]?.c || 0);
+  const [allRows] = await conn.execute("SELECT COUNT(*) AS c FROM companies");
+  const allCompanies = Number(allRows[0]?.c || 0);
 
   console.log("");
   console.log(created ? "Created demo account" : "Updated demo account");
@@ -522,11 +547,19 @@ try {
       Math.max(0, Number(limits.send_limit) - Number(limits.sends_used)) + " left)"
   );
   console.log(
+    "  catalogue    " +
+      (limits.catalogue === "all"
+        ? "EVERY company in the database (" + allCompanies + ")"
+        : "its own companies only (" + ownedCompanies + ")")
+  );
+  console.log(
     "  can view     " +
       (limits.company_limit == null
         ? "every company it can see (no company lock)"
         : Math.min(Number(limits.company_limit), ownedCompanies) +
-          " companies free of " + ownedCompanies + " in its catalogue" +
+          " companies free of " +
+          (limits.catalogue === "all" ? allCompanies : ownedCompanies) +
+          " in its catalogue" +
           (paidCompanies ? ", plus " + paidCompanies + " unlocked with credits" : "") +
           " — the rest cost credits to open")
   );
@@ -558,7 +591,8 @@ try {
   if (credits !== null) console.log("  credits      " + credits);
   console.log("");
   console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
-  if (limits.company_limit != null && ownedCompanies <= Number(limits.company_limit)) {
+  if (limits.company_limit != null && limits.catalogue !== "all" &&
+      ownedCompanies <= Number(limits.company_limit)) {
     console.log("");
     console.log("NOTE: this account owns " + ownedCompanies + " companies and may open " +
       limits.company_limit + ", so nothing is locked yet. Seed more to show the");

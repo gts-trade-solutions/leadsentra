@@ -118,12 +118,22 @@ export async function GET(req: NextRequest) {
   const limit = Math.min(Number(url.searchParams.get("limit") || 100000), 100000);
   const staffBypass = isStaff(session.role);
 
+  // The demo gate, read before the query because it can change WHICH rows the
+  // query returns, not only how they are presented. null for every real
+  // customer, and then nothing below behaves differently.
+  const gate = await companyGate(session.id);
+
   // Staff (admin + moderator) see every company; regular users see rows they own,
   // legacy/global rows (user_id IS NULL), PLUS any company they're an approved
   // member of (the company-access / join-request flow).
+  //
+  // A capped account with catalogue = "all" is the one other case that reads
+  // the whole table. It is not a privilege: every row past its free allowance
+  // comes back locked, with the ways to reach it stripped out. It exists so a
+  // demo can show the size of the book it is selling access to.
   let where = "";
   const params: any[] = [];
-  if (!staffBypass) {
+  if (!staffBypass && gate?.scope !== "all") {
     const approved = await getApprovedCompanyIds(session.id);
     const clauses = ["c.user_id = ?", "c.user_id IS NULL"];
     params.push(session.id);
@@ -201,9 +211,7 @@ export async function GET(req: NextRequest) {
   // DEMO CATALOGUE. A capped account keeps the whole list — hiding the rest
   // would leave it nothing to unlock — but every company past its free
   // allowance comes back locked, with the ways to reach it stripped out rather
-  // than merely hidden in the table. Unrestricted accounts (every real
-  // customer) take `gate === null` and nothing below runs.
-  const gate = await companyGate(session.id);
+  // than merely hidden in the table.
   if (!gate) return NextResponse.json({ data });
 
   const gated = data.map((c) =>
@@ -216,9 +224,15 @@ export async function GET(req: NextRequest) {
     data: gated,
     gate: {
       company_limit: gate.limit,
+      scope: gate.scope,
       unlock_price: gate.price,
-      open: gate.open.size,
+      // Counted off the rows actually returned, not off the open set: a
+      // company bought while the catalogue was wider is still a purchase on
+      // record but is no longer in a narrowed catalogue, and a banner reading
+      // "11 of 28 open" over 10 openable rows is just wrong.
+      open: gated.filter((c) => !c.locked).length,
       free_used: gate.freeUsed,
+      /** Unlocks bought, whether or not all of them are in the catalogue now. */
       paid: gate.paidCount,
       locked: gated.filter((c) => c.locked).length,
     },
