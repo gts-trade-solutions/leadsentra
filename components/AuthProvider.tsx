@@ -56,7 +56,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (inflight.current) return inflight.current;
     const p = (async () => {
       try {
-        const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+        // no-store, like every other data fetch in the app. This response
+        // carries the role, the page allowlist and the account's limits, and
+        // it was the only one a browser was free to serve from cache: an admin
+        // could widen a demo account's access and the person using it would
+        // keep being bounced out of the new page, with nothing on screen to
+        // explain why.
+        const res = await fetch("/api/auth/me", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
         const data = await res.json().catch(() => ({}));
         setUser(data?.user ?? null);
       } catch {

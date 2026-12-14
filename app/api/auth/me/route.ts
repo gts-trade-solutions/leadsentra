@@ -5,12 +5,21 @@ import { getAccountLimits } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * `dynamic` governs Next's own rendering, not the browser's HTTP cache, and
+ * this route was sending no Cache-Control at all — which lets a browser
+ * heuristically reuse the answer. Every caller is told not to, here rather
+ * than only at the one call site, because what this returns (role, page
+ * allowlist, account limits) decides what the portal lets someone do.
+ */
+const NO_STORE = { "Cache-Control": "no-store, max-age=0, must-revalidate" };
+
 export async function GET() {
   const session = await getUser();
-  if (!session) return NextResponse.json({ user: null });
+  if (!session) return NextResponse.json({ user: null }, { headers: NO_STORE });
 
   const user = await findUserById(session.id);
-  if (!user) return NextResponse.json({ user: null });
+  if (!user) return NextResponse.json({ user: null }, { headers: NO_STORE });
 
   // For moderators, attach the page-access allowlist so AuthGuard can enforce
   // it client-side. null = full access (legacy default).
@@ -42,5 +51,5 @@ export async function GET() {
           }
         : null,
     },
-  });
+  }, { headers: NO_STORE });
 }
