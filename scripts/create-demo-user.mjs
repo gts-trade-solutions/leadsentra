@@ -344,20 +344,33 @@ try {
   // --reset on an existing account means "hand the allowance back"; a fresh
   // account starts at 0 used anyway.
   const resetSends = created || flags.has("reset");
+
+  // The columns this run is allowed to touch on an account that already has
+  // limits. Absent flag = not named = left as it is.
+  const updateSets = [];
+  const updateVals = [];
+  if (flags.has("inbox")) { updateSets.push("inbox_limit = ?"); updateVals.push(inboxLimit); }
+  if (flags.has("send")) { updateSets.push("send_limit = ?"); updateVals.push(sendLimit); }
+  if (flags.has("pages")) { updateSets.push("pages = ?"); updateVals.push(JSON.stringify(pages)); }
+  if (resetSends) updateSets.push("sends_used = 0");
+
   await conn.execute(
+    // Only write what this run actually named.
+    //
+    // This used to write every column from the defaults, so `--credits 50` on
+    // an existing account quietly reset its pages to inbox/contacts/campaigns
+    // and its caps to 10/5 — undoing an earlier `--pages` without a word about
+    // it. A flag that was not passed now means "leave that alone", which is
+    // what re-running a setup script has to mean if it is safe to re-run at
+    // all. A new row still gets the defaults from the VALUES list.
     `INSERT INTO account_limits (user_id, inbox_limit, send_limit, sends_used, pages, note)
      VALUES (?, ?, ?, 0, ?, 'Demo account')
-     ON DUPLICATE KEY UPDATE
-       inbox_limit = VALUES(inbox_limit),
-       send_limit  = VALUES(send_limit),
-       pages       = VALUES(pages),
-       note        = VALUES(note)
-       ${resetSends ? ", sends_used = 0" : ""}`,
-    [user.id, inboxLimit, sendLimit, JSON.stringify(pages)]
+     ON DUPLICATE KEY UPDATE ${updateSets.length ? updateSets.join(", ") : "user_id = user_id"}`,
+    [user.id, inboxLimit, sendLimit, JSON.stringify(pages), ...updateVals]
   );
 
   const [limitRows] = await conn.execute(
-    "SELECT inbox_limit, send_limit, sends_used FROM account_limits WHERE user_id = ? LIMIT 1",
+    "SELECT inbox_limit, send_limit, sends_used, pages FROM account_limits WHERE user_id = ? LIMIT 1",
     [user.id]
   );
   const limits = limitRows[0] || {};
@@ -378,7 +391,13 @@ try {
       limits.sends_used + " used, " +
       Math.max(0, Number(limits.send_limit) - Number(limits.sends_used)) + " left)"
   );
-  console.log("  can open     /portal/" + pages.join(", /portal/"));
+  // Read back from the row, not from this run arguments: when --pages was
+  // not passed the stored list is the one that matters, and printing the
+  // defaults instead is how a silent reset stayed invisible.
+  const storedPages = (() => {
+    try { return JSON.parse(limits.pages || "null") || pages; } catch { return pages; }
+  })();
+  console.log("  can open     /portal/" + storedPages.join(", /portal/"));
   if (credits !== null) console.log("  credits      " + credits);
   console.log("");
   console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
