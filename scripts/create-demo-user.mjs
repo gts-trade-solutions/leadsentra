@@ -17,6 +17,12 @@
 // --reset           puts the send allowance back to 0 used, so the same demo
 //                   login can be handed to the next person.
 // --reset-password  issues a fresh password for an existing demo account.
+// --credits N       sets the credit balance to exactly N (not a top-up).
+//                   A demo account showing 999999 credits reads as an
+//                   unmetered product; 50 looks like a real account. Credits
+//                   and the send cap are separate gates and a send must pass
+//                   both, so this changes what is on screen, not what the
+//                   account may do.
 //
 // Safe to re-run: an existing account keeps its id (and anything attached to
 // it) and only has its limits re-applied.
@@ -78,7 +84,7 @@ if (!email || flags.has("help")) {
   console.error(
     "Usage: node scripts/create-demo-user.mjs <email> [password] " +
       "[--inbox 10] [--send 5] [--pages inbox,contacts,campaigns] [--name 'Demo User'] " +
-      "[--reset] [--reset-password] [--allow-weak-password]"
+      "[--reset] [--reset-password] [--allow-weak-password] [--credits 50]"
   );
   process.exit(1);
 }
@@ -89,6 +95,15 @@ if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
 
 const inboxLimit = Number(flags.get("inbox") ?? 10);
 const sendLimit = Number(flags.get("send") ?? 5);
+
+// undefined means "leave the balance alone", which is what a re-run should
+// do; 0 is a real value and must not be mistaken for "not given".
+const creditsRaw = flags.get("credits");
+const credits = creditsRaw === undefined ? null : Number(creditsRaw);
+if (credits !== null && (!Number.isFinite(credits) || credits < 0)) {
+  console.error("--credits must be 0 or more.");
+  process.exit(1);
+}
 if (!Number.isFinite(inboxLimit) || inboxLimit < 1 || !Number.isFinite(sendLimit) || sendLimit < 0) {
   console.error("--inbox must be 1 or more and --send 0 or more.");
   process.exit(1);
@@ -234,6 +249,43 @@ try {
     );
   }
 
+  // Set the balance to exactly what was asked for, rather than adding to it:
+  // the point is "make this account look like a normal one", and the starting
+  // balance is whatever a previous demo or top-up left behind.
+  //
+  // Mirrors the admin top-up route: both wallet tables move together and the
+  // movement is written to credits_ledger, so the balance still reconciles
+  // against its history instead of appearing from nowhere.
+  if (credits !== null) {
+    await conn.execute("INSERT IGNORE INTO credits_wallets (user_id, balance) VALUES (?, 0)", [user.id]);
+    await conn.execute("INSERT IGNORE INTO wallet (user_id, balance) VALUES (?, 0)", [user.id]).catch(() => {});
+    const [walletRows] = await conn.execute(
+      "SELECT balance FROM credits_wallets WHERE user_id = ? LIMIT 1",
+      [user.id]
+    );
+    const current = Number(walletRows[0]?.balance ?? 0);
+    const delta = credits - current;
+    if (delta !== 0) {
+      await conn.execute(
+        "UPDATE credits_wallets SET balance = ?, updated_at = NOW() WHERE user_id = ?",
+        [credits, user.id]
+      );
+      await conn.execute("UPDATE wallet SET balance = ? WHERE user_id = ?", [credits, user.id]).catch(() => {});
+      await conn
+        .execute(
+          "INSERT INTO credits_ledger (user_id, delta, kind, correlation_id, note) VALUES (?, ?, ?, ?, ?)",
+          [
+            user.id,
+            delta,
+            delta > 0 ? "credit" : "debit",
+            `demo-setup:${user.id}:${Date.now()}`,
+            "Demo account balance set to " + credits,
+          ]
+        )
+        .catch(() => {});
+    }
+  }
+
   // --reset on an existing account means "hand the allowance back"; a fresh
   // account starts at 0 used anyway.
   const resetSends = created || flags.has("reset");
@@ -272,6 +324,7 @@ try {
       Math.max(0, Number(limits.send_limit) - Number(limits.sends_used)) + " left)"
   );
   console.log("  can open     /portal/" + pages.join(", /portal/"));
+  if (credits !== null) console.log("  credits      " + credits);
   console.log("");
   console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
   console.log("Reset the send allowance later with: node scripts/create-demo-user.mjs " + email + " --reset");
