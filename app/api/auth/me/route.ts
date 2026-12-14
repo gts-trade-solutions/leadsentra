@@ -47,6 +47,13 @@ export async function GET() {
               limits.sendLimit == null
                 ? null
                 : Math.max(0, limits.sendLimit - limits.sendsUsed),
+            company_limit: limits.companyLimit,
+            campaign_limit: limits.campaignLimit,
+            campaigns_used: limits.campaignsUsed,
+            campaigns_remaining:
+              limits.campaignLimit == null
+                ? null
+                : Math.max(0, limits.campaignLimit - limits.campaignsUsed),
             pages: limits.pages,
           }
         : null,

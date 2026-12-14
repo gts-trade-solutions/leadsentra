@@ -9,13 +9,21 @@
 //   node scripts/create-demo-user.mjs demo@yourdomain.com --inbox 10 --send 5 \
 //        --pages inbox,contacts,campaigns --name 'Demo User'
 //   node scripts/create-demo-user.mjs demo@yourdomain.com --pages all
+//   node scripts/create-demo-user.mjs demo@yourdomain.com --companies 10 --campaigns 3
 //   node scripts/create-demo-user.mjs demo@yourdomain.com --reset
 //
 // With no password the script generates one and prints it. That print is the
 // only time it is shown — the column stores a bcrypt hash, so a lost password
 // means re-running with --reset-password, not recovering the old one.
 //
-// --reset           puts the send allowance back to 0 used, so the same demo
+// --companies N     the account opens N companies for free; the rest of its
+//                   catalogue shows as locked rows that cost credits to open.
+//                   Pass 'all' to lock nothing.
+// --campaigns N     N campaign SENDS in total, whatever each one's audience is.
+//                   Pass 'all' to lift the cap. Each run's audience is trimmed
+//                   to --send, so three campaigns cannot mean three blasts at
+//                   the whole database.
+// --reset           puts the send and campaign allowances back to 0 used, so the same demo
 //                   login can be handed to the next person.
 // --reset-password  issues a fresh password for an existing demo account.
 // --show            report the account as it stands and change nothing.
@@ -95,7 +103,8 @@ const email = (positional[0] || "").trim().toLowerCase();
 if (!email || flags.has("help")) {
   console.error(
     "Usage: node scripts/create-demo-user.mjs <email> [password] " +
-      "[--inbox 10] [--send 5] [--pages inbox,contacts,campaigns] [--name 'Demo User'] " +
+      "[--inbox 10] [--send 5] [--companies 10] [--campaigns 3] " +
+      "[--pages inbox,contacts,campaigns] [--name 'Demo User'] " +
       "[--reset] [--reset-password] [--allow-weak-password] [--credits 50] [--show]"
   );
   process.exit(1);
@@ -116,6 +125,21 @@ if (credits !== null && (!Number.isFinite(credits) || credits < 0)) {
   console.error("--credits must be 0 or more.");
   process.exit(1);
 }
+// 'all' means no cap, spelled the way --pages spells it. Stored as NULL.
+function capFlag(name, fallback) {
+  const raw = flags.get(name);
+  if (raw === undefined) return fallback;
+  if (String(raw).trim().toLowerCase() === "all") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    console.error("--" + name + " must be 0 or more, or 'all' to lift the cap.");
+    process.exit(1);
+  }
+  return Math.floor(n);
+}
+const companyLimit = capFlag("companies", 10);
+const campaignLimit = capFlag("campaigns", 3);
+
 if (!Number.isFinite(inboxLimit) || inboxLimit < 1 || !Number.isFinite(sendLimit) || sendLimit < 0) {
   console.error("--inbox must be 1 or more and --send 0 or more.");
   process.exit(1);
@@ -232,12 +256,42 @@ try {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
 
+  // Columns added after the table. A deploy that ran the first demo migration
+  // but not 2026-12-14_account_limits_catalogue.sql is missing them, and every
+  // statement below names them.
+  const [limitCols] = await conn.execute(
+    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'account_limits'`
+  );
+  const haveCols = new Set(limitCols.map((c) => String(c.COLUMN_NAME)));
+  for (const [name, clause] of [
+    ["company_limit", "ADD COLUMN company_limit INT NULL AFTER sends_used"],
+    ["campaign_limit", "ADD COLUMN campaign_limit INT NULL AFTER company_limit"],
+    ["campaigns_used", "ADD COLUMN campaigns_used INT NOT NULL DEFAULT 0 AFTER campaign_limit"],
+  ]) {
+    if (haveCols.has(name)) continue;
+    await conn.execute("ALTER TABLE account_limits " + clause);
+  }
+  await conn.execute(`
+    CREATE TABLE IF NOT EXISTS company_view_unlocks (
+      user_id     VARCHAR(64) NOT NULL,
+      company_id  VARCHAR(64) NOT NULL,
+      credits     INT         NOT NULL DEFAULT 0,
+      unlocked_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, company_id),
+      KEY idx_company_view_unlocks_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
   // --show runs before any write, so it is always safe to run.
   if (flags.has("show")) {
     const [rows] = await conn.execute(
       `SELECT u.id, u.email, u.full_name, u.role, u.email_verified,
               w.balance AS credits,
-              a.inbox_limit, a.send_limit, a.sends_used, a.pages
+              a.inbox_limit, a.send_limit, a.sends_used, a.pages,
+              a.company_limit, a.campaign_limit, a.campaigns_used,
+              (SELECT COUNT(*) FROM company_view_unlocks v WHERE v.user_id = u.id) AS unlocked_companies,
+              (SELECT COUNT(*) FROM companies c WHERE c.user_id = u.id) AS owned_companies
          FROM users u
          LEFT JOIN credits_wallets w ON w.user_id = u.id
          LEFT JOIN account_limits  a ON a.user_id = u.id
@@ -267,6 +321,14 @@ try {
       console.log("  can read     the " + r.inbox_limit + " newest inbox messages");
       console.log("  can send     " + r.send_limit + " emails in total (" + r.sends_used +
         " used, " + Math.max(0, Number(r.send_limit) - Number(r.sends_used)) + " left)");
+      console.log("  can view     " + (r.company_limit == null
+        ? "every company it can see (no company lock)"
+        : r.company_limit + " companies free of " + r.owned_companies +
+          " in its catalogue (" + r.unlocked_companies + " more unlocked with credits)"));
+      console.log("  can run      " + (r.campaign_limit == null
+        ? "any number of campaigns"
+        : r.campaign_limit + " campaigns in total (" + r.campaigns_used +
+          " used, " + Math.max(0, Number(r.campaign_limit) - Number(r.campaigns_used)) + " left)"));
       console.log("  can open     " + (r.pages ? JSON.parse(r.pages).map((p) => "/portal/" + p).join(", ") : "every page"));
     }
     console.log("");
@@ -361,8 +423,10 @@ try {
   const updateVals = [];
   if (flags.has("inbox")) { updateSets.push("inbox_limit = ?"); updateVals.push(inboxLimit); }
   if (flags.has("send")) { updateSets.push("send_limit = ?"); updateVals.push(sendLimit); }
+  if (flags.has("companies")) { updateSets.push("company_limit = ?"); updateVals.push(companyLimit); }
+  if (flags.has("campaigns")) { updateSets.push("campaign_limit = ?"); updateVals.push(campaignLimit); }
   if (flags.has("pages")) { updateSets.push("pages = ?"); updateVals.push(allPages ? null : JSON.stringify(pages)); }
-  if (resetSends) updateSets.push("sends_used = 0");
+  if (resetSends) { updateSets.push("sends_used = 0"); updateSets.push("campaigns_used = 0"); }
 
   await conn.execute(
     // Only write what this run actually named.
@@ -373,17 +437,73 @@ try {
     // it. A flag that was not passed now means "leave that alone", which is
     // what re-running a setup script has to mean if it is safe to re-run at
     // all. A new row still gets the defaults from the VALUES list.
-    `INSERT INTO account_limits (user_id, inbox_limit, send_limit, sends_used, pages, note)
-     VALUES (?, ?, ?, 0, ?, 'Demo account')
+    `INSERT INTO account_limits
+       (user_id, inbox_limit, send_limit, sends_used, company_limit, campaign_limit, campaigns_used, pages, note)
+     VALUES (?, ?, ?, 0, ?, ?, 0, ?, 'Demo account')
      ON DUPLICATE KEY UPDATE ${updateSets.length ? updateSets.join(", ") : "user_id = user_id"}`,
-    [user.id, inboxLimit, sendLimit, allPages ? null : JSON.stringify(pages), ...updateVals]
+    [
+      user.id,
+      inboxLimit,
+      sendLimit,
+      companyLimit,
+      campaignLimit,
+      allPages ? null : JSON.stringify(pages),
+      ...updateVals,
+    ]
   );
 
+  // The free companies' people come with them.
+  //
+  // Every contact-based campaign audience joins unlocked_contacts_v, so a demo
+  // whose contacts were never unlocked builds campaigns with zero recipients —
+  // the campaign allowance would be unusable and the cap untestable. Unlocking
+  // the free allowance's contacts here is what makes "view 10 companies" mean
+  // ten companies you can actually work with. The ordering matches
+  // companyGate() in lib/accountLimits.ts: oldest first, so the same ten.
+  let contactsOpened = 0;
+  if (companyLimit !== null && companyLimit > 0) {
+    const [freeCompanies] = await conn.execute(
+      `SELECT company_id FROM companies
+        WHERE user_id = ?
+        ORDER BY created_at ASC, company_id ASC
+        LIMIT ${Math.floor(companyLimit)}`,
+      [user.id]
+    );
+    const ids = freeCompanies.map((r) => r.company_id);
+    if (ids.length) {
+      const ph = ids.map(() => "?").join(",");
+      const [res] = await conn.execute(
+        `INSERT IGNORE INTO unlocked_contacts (user_id, contact_id)
+         SELECT ?, id FROM contacts WHERE company_id IN (${ph})`,
+        [user.id, ...ids]
+      );
+      await conn.execute(
+        `INSERT IGNORE INTO contacts_unlocks (user_id, contact_id)
+         SELECT ?, id FROM contacts WHERE company_id IN (${ph})`,
+        [user.id, ...ids]
+      );
+      contactsOpened = Number(res?.affectedRows || 0);
+    }
+  }
+
   const [limitRows] = await conn.execute(
-    "SELECT inbox_limit, send_limit, sends_used, pages FROM account_limits WHERE user_id = ? LIMIT 1",
+    `SELECT inbox_limit, send_limit, sends_used, pages,
+            company_limit, campaign_limit, campaigns_used
+       FROM account_limits WHERE user_id = ? LIMIT 1`,
     [user.id]
   );
   const limits = limitRows[0] || {};
+
+  const [ownedRows] = await conn.execute(
+    "SELECT COUNT(*) AS c FROM companies WHERE user_id = ?",
+    [user.id]
+  );
+  const ownedCompanies = Number(ownedRows[0]?.c || 0);
+  const [paidRows] = await conn.execute(
+    "SELECT COUNT(*) AS c FROM company_view_unlocks WHERE user_id = ?",
+    [user.id]
+  );
+  const paidCompanies = Number(paidRows[0]?.c || 0);
 
   console.log("");
   console.log(created ? "Created demo account" : "Updated demo account");
@@ -401,6 +521,28 @@ try {
       limits.sends_used + " used, " +
       Math.max(0, Number(limits.send_limit) - Number(limits.sends_used)) + " left)"
   );
+  console.log(
+    "  can view     " +
+      (limits.company_limit == null
+        ? "every company it can see (no company lock)"
+        : Math.min(Number(limits.company_limit), ownedCompanies) +
+          " companies free of " + ownedCompanies + " in its catalogue" +
+          (paidCompanies ? ", plus " + paidCompanies + " unlocked with credits" : "") +
+          " — the rest cost credits to open")
+  );
+  if (contactsOpened) {
+    console.log("  contacts     " + contactsOpened +
+      " unlocked with the free companies, so a campaign can reach them");
+  }
+  console.log(
+    "  can run      " +
+      (limits.campaign_limit == null
+        ? "any number of campaigns"
+        : limits.campaign_limit + " campaigns in total (" +
+          limits.campaigns_used + " used, " +
+          Math.max(0, Number(limits.campaign_limit) - Number(limits.campaigns_used)) +
+          " left)")
+  );
   // Read back from the row, not from this run arguments: when --pages was
   // not passed the stored list is the one that matters, and printing the
   // defaults instead is how a silent reset stayed invisible.
@@ -416,7 +558,14 @@ try {
   if (credits !== null) console.log("  credits      " + credits);
   console.log("");
   console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
-  console.log("Reset the send allowance later with: node scripts/create-demo-user.mjs " + email + " --reset");
+  if (limits.company_limit != null && ownedCompanies <= Number(limits.company_limit)) {
+    console.log("");
+    console.log("NOTE: this account owns " + ownedCompanies + " companies and may open " +
+      limits.company_limit + ", so nothing is locked yet. Seed more to show the");
+    console.log("      unlock flow:  node scripts/seed-demo-data.mjs " + email + " --count 28");
+  }
+  console.log("");
+  console.log("Reset the send and campaign allowances later with: node scripts/create-demo-user.mjs " + email + " --reset");
   console.log("");
 } finally {
   await conn.end();

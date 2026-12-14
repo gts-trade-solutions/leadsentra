@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { isStaff } from "@/lib/admin";
+import { guardCompanyView } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,6 +18,12 @@ export async function GET(
 
   const company_id = decodeURIComponent(params.company_id);
   const staffBypass = isStaff(session.role);
+
+  // Capping the LIST alone would be theatre: this route takes the id straight
+  // from the URL, so a locked company's phone numbers and addresses would come
+  // back to anyone who typed it. Same lesson as the inbox uid guard.
+  const locked = await guardCompanyView(session.id, company_id);
+  if (locked) return locked;
 
   const [companyRows] = await db.execute(
     `SELECT company_id, company_name, legal_name, trading_name, company_type, segment, size, website,

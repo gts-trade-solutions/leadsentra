@@ -121,6 +121,11 @@ type Row = {
   country: string;  // explicit country field
   contacts: number; // display count
   created_at?: string | null; // ISO timestamp from API
+  // Set only for accounts with a company cap (demo logins). A locked row
+  // arrives with its phone/website/socials already blanked by the API — this
+  // flag is what tells the table to show the lock rather than the data.
+  locked?: boolean;
+  unlock_price?: number;
 };
 
 type CompanyFull = {
@@ -182,6 +187,20 @@ export default function CompaniesPage() {
   // data
   const [allRows, setAllRows] = useState<Row[]>([]);
   const [rows, setRows] = useState<Row[]>([]);
+  // The company allowance, when this account has one. null for everyone else,
+  // and every branch below is a no-op in that case.
+  const [gate, setGate] = useState<{
+    company_limit: number;
+    unlock_price: number;
+    open: number;
+    locked: number;
+  } | null>(null);
+  const [companyUnlock, setCompanyUnlock] = useState<{
+    open: boolean;
+    row: Row | null;
+    busy: boolean;
+    msg: string;
+  }>({ open: false, row: null, busy: false, msg: "" });
   const [loading, setLoading] = useState(false);
 
   // Admin-only select-all. Matches the contacts page: ticks every row that
@@ -439,6 +458,10 @@ export default function CompaniesPage() {
   const [customSegment, setCustomSegment] = useState(false);
 
   async function openCompanyEdit(r: Row) {
+    if (r.locked) {
+      await askCompanyUnlock(r);
+      return;
+    }
     setEditCompanyErr(null);
     setEditCompanyId(r.company_id);
     setCustomSegment(false);
@@ -675,12 +698,15 @@ export default function CompaniesPage() {
           };
         });
         setAllRows(pruned as Row[]);
+        setGate(json?.gate ?? null);
       } else {
         setAllRows([]);
+        setGate(null);
       }
     } catch (e) {
       console.error(e);
       setAllRows([]);
+      setGate(null);
     } finally {
       setLoading(false);
     }
@@ -958,6 +984,14 @@ export default function CompaniesPage() {
 
   // open company details
   const openCompanyModal = async (company_id: string) => {
+    // A locked company has no details to show — the API would refuse, so ask
+    // for the unlock instead of surfacing a 403.
+    const locked = allRows.find((r) => r.company_id === company_id)?.locked;
+    if (locked) {
+      const row = allRows.find((r) => r.company_id === company_id);
+      if (row) await askCompanyUnlock(row);
+      return;
+    }
     setSelectedCompanyId(company_id);
     setCompanyModalOpen(true);
     setCompanyLoading(true);
@@ -1113,6 +1147,20 @@ export default function CompaniesPage() {
   const renderCell = (key: CompanyColumnKey, r: (typeof currentRows)[number]) => {
     switch (key) {
       case "name":
+        if (r.locked) {
+          return (
+            <button
+              onClick={() => askCompanyUnlock(r)}
+              className="inline-flex items-center gap-1.5 text-gray-300 hover:text-amber-300"
+              title={`Locked — unlock for ${r.unlock_price ?? gate?.unlock_price ?? 0} credits`}
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="underline decoration-dotted decoration-amber-500/60">
+                {r.name}
+              </span>
+            </button>
+          );
+        }
         return (
           <button
             onClick={() => openCompanyModal(r.company_id)}
@@ -1139,6 +1187,17 @@ export default function CompaniesPage() {
       case "location":
         return r.location || "—";
       case "contacts":
+        if (r.locked) {
+          return (
+            <button
+              onClick={() => askCompanyUnlock(r)}
+              className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md px-3 py-1.5 bg-gray-800 border border-amber-700/50 text-amber-200 text-xs hover:bg-gray-700"
+              title="Unlock this company to see its contacts"
+            >
+              <Lock className="w-3 h-3" /> {r.contacts}
+            </button>
+          );
+        }
         return (
           <button
             onClick={() => openContactsModal(r.company_id)}
@@ -1176,7 +1235,15 @@ export default function CompaniesPage() {
       if (!visibleColumns.includes(col.label)) continue;
       cells[col.key] = renderCell(col.key, r);
     }
-    cells.Actions = (
+    cells.Actions = r.locked ? (
+      <button
+        onClick={() => askCompanyUnlock(r)}
+        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg border border-amber-700 bg-amber-900/30 hover:bg-amber-900/50 text-amber-100"
+        title="Unlock this company with credits"
+      >
+        <Lock className="w-3.5 h-3.5" /> Unlock · {r.unlock_price ?? gate?.unlock_price ?? 0}
+      </button>
+    ) : (
       <button
         onClick={() => openCompanyEdit(r)}
         className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg border border-gray-700 bg-gray-800 hover:bg-gray-700 text-gray-200"
@@ -1279,6 +1346,54 @@ export default function CompaniesPage() {
     a.download = "companies_export.csv";
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  /**
+   * Offer to open a locked company.
+   *
+   * The balance is re-read first so the dialog quotes what the account really
+   * has: a stale figure here is how someone gets told they can afford an
+   * unlock the server then refuses.
+   */
+  async function askCompanyUnlock(r: Row) {
+    await fetchWalletBalance();
+    setCompanyUnlock({ open: true, row: r, busy: false, msg: "" });
+  }
+
+  async function confirmCompanyUnlock() {
+    const row = companyUnlock.row;
+    if (!row) return;
+    setCompanyUnlock((s) => ({ ...s, busy: true, msg: "" }));
+    try {
+      const res = await fetch(
+        `/api/companies/${encodeURIComponent(row.company_id)}/unlock`,
+        { method: "POST", headers: { "Content-Type": "application/json" } }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCompanyUnlock((s) => ({
+          ...s,
+          busy: false,
+          msg:
+            json?.code === "insufficient_credits"
+              ? `Not enough credits — this costs ${json.required} and the account has ${json.balance}.`
+              : json?.error || "Unlock failed",
+        }));
+        await fetchWalletBalance();
+        return;
+      }
+      setCompanyUnlock({ open: false, row: null, busy: false, msg: "" });
+      await fetchWalletBalance();
+      // Reload rather than patching the row locally: the API decides what a
+      // row shows now that it is open, and the gate counts have moved too.
+      await load();
+    } catch (e: any) {
+      setCompanyUnlock((s) => ({
+        ...s,
+        busy: false,
+        msg: e?.message || "Unlock failed",
+      }));
+    }
   }
 
   // unlock a paid company asset
@@ -1501,6 +1616,25 @@ export default function CompaniesPage() {
           {loading ? "Refreshing…" : "Refresh"}
         </button> */}
       </SectionHeader>
+
+      {gate && (
+        <div className="rounded-lg border border-amber-800/60 bg-amber-950/30 px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="text-amber-100">
+            <strong className="font-semibold">{gate.open}</strong> of{" "}
+            <strong className="font-semibold">{gate.open + gate.locked}</strong>{" "}
+            companies open on this account.
+          </span>
+          {gate.locked > 0 ? (
+            <span className="text-amber-200/80">
+              The other {gate.locked} are locked — unlock any one for{" "}
+              {gate.unlock_price} credit{gate.unlock_price === 1 ? "" : "s"}.
+            </span>
+          ) : (
+            <span className="text-amber-200/80">Nothing left to unlock.</span>
+          )}
+        </div>
+      )}
 
       <DataReviewModal
         open={reviewOpen}
@@ -2688,6 +2822,60 @@ export default function CompaniesPage() {
           canScan={canImport}
         />
       )}
+      {companyUnlock.open && companyUnlock.row && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <Lock className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
+              <div>
+                <h3 className="text-white font-semibold">
+                  Unlock {companyUnlock.row.name}
+                </h3>
+                <p className="text-sm text-gray-400 mt-1">
+                  Opening this company costs{" "}
+                  <strong className="text-amber-200">
+                    {companyUnlock.row.unlock_price ?? gate?.unlock_price ?? 0}
+                  </strong>{" "}
+                  credit
+                  {(companyUnlock.row.unlock_price ?? gate?.unlock_price ?? 0) === 1
+                    ? ""
+                    : "s"}
+                  . It stays open afterwards — you pay once.
+                </p>
+                <p className="text-xs text-gray-500 mt-2">
+                  Credits available: {walletBalance ?? "—"}
+                </p>
+              </div>
+            </div>
+
+            {companyUnlock.msg && (
+              <p className="text-sm text-red-300 bg-red-950/40 border border-red-900 rounded-md px-3 py-2">
+                {companyUnlock.msg}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() =>
+                  setCompanyUnlock({ open: false, row: null, busy: false, msg: "" })
+                }
+                disabled={companyUnlock.busy}
+                className="px-3 py-1.5 text-sm rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmCompanyUnlock}
+                disabled={companyUnlock.busy}
+                className="px-3 py-1.5 text-sm rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-60"
+              >
+                {companyUnlock.busy ? "Unlocking…" : "Unlock"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmUnlock.open && (
         <div className="fixed inset-0 z-50">
           <div

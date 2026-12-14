@@ -17,6 +17,12 @@ export type AccountLimitsView = {
   send_limit: number | null;
   sends_used: number;
   sends_remaining: number | null;
+  /** Companies openable without paying credits. null = no cap. */
+  company_limit: number | null;
+  /** Lifetime cap on campaign runs. null = no cap. */
+  campaign_limit: number | null;
+  campaigns_used: number;
+  campaigns_remaining: number | null;
   /** Allowed /portal page keys; null = every page. */
   pages: string[] | null;
 } | null;

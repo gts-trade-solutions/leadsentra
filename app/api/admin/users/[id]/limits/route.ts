@@ -6,6 +6,8 @@ import {
   DEMO_PAGES,
   DEMO_INBOX_LIMIT,
   DEMO_SEND_LIMIT,
+  DEMO_COMPANY_LIMIT,
+  DEMO_CAMPAIGN_LIMIT,
   getAccountLimits,
   setAccountLimits,
   clearAccountLimits,
@@ -42,6 +44,13 @@ function view(limits: Awaited<ReturnType<typeof getAccountLimits>>) {
     sends_used: limits.sendsUsed,
     sends_remaining:
       limits.sendLimit == null ? null : Math.max(0, limits.sendLimit - limits.sendsUsed),
+    company_limit: limits.companyLimit,
+    campaign_limit: limits.campaignLimit,
+    campaigns_used: limits.campaignsUsed,
+    campaigns_remaining:
+      limits.campaignLimit == null
+        ? null
+        : Math.max(0, limits.campaignLimit - limits.campaignsUsed),
     pages: limits.pages,
     note: limits.note,
   };
@@ -63,6 +72,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     demo_defaults: {
       inbox_limit: DEMO_INBOX_LIMIT,
       send_limit: DEMO_SEND_LIMIT,
+      company_limit: DEMO_COMPANY_LIMIT,
+      campaign_limit: DEMO_CAMPAIGN_LIMIT,
       pages: DEMO_PAGES,
     },
   });
@@ -70,12 +81,15 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
 
 /**
  * PUT body (every field optional, and anything omitted keeps its value):
- *   inbox_limit:  number | null      — null lifts the inbox cap
- *   send_limit:   number | null      — null lifts the send cap
- *   pages:        string[] | null    — null allows every page
- *   note:         string | null
- *   reset_sends:  true               — hand the allowance back
- *   demo:         true               — apply the standard demo preset
+ *   inbox_limit:     number | null   — null lifts the inbox cap
+ *   send_limit:      number | null   — null lifts the send cap
+ *   company_limit:   number | null   — null unlocks the whole catalogue
+ *   campaign_limit:  number | null   — null lifts the cap on campaign runs
+ *   pages:           string[] | null — null allows every page
+ *   note:            string | null
+ *   reset_sends:     true            — hand the email allowance back
+ *   reset_campaigns: true            — hand the campaign allowance back
+ *   demo:            true            — apply the standard demo preset
  */
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
   const gate = await requireRole("admin");
@@ -99,6 +113,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       inboxLimit: DEMO_INBOX_LIMIT,
       sendLimit: DEMO_SEND_LIMIT,
       sendsUsed: 0,
+      companyLimit: DEMO_COMPANY_LIMIT,
+      campaignLimit: DEMO_CAMPAIGN_LIMIT,
+      campaignsUsed: 0,
       pages: DEMO_PAGES,
       note: body.note === undefined ? "Demo account" : body.note,
     });
@@ -110,6 +127,8 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   for (const [key, field] of [
     ["inbox_limit", "inboxLimit"],
     ["send_limit", "sendLimit"],
+    ["company_limit", "companyLimit"],
+    ["campaign_limit", "campaignLimit"],
   ] as const) {
     if (body?.[key] === undefined) continue;
     if (body[key] === null) {
@@ -156,6 +175,15 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       return NextResponse.json({ error: "sends_used must be 0 or more." }, { status: 400 });
     }
     patch.sendsUsed = Math.floor(n);
+  }
+
+  if (body?.reset_campaigns === true) patch.campaignsUsed = 0;
+  else if (body?.campaigns_used !== undefined) {
+    const n = Number(body.campaigns_used);
+    if (!Number.isFinite(n) || n < 0) {
+      return NextResponse.json({ error: "campaigns_used must be 0 or more." }, { status: 400 });
+    }
+    patch.campaignsUsed = Math.floor(n);
   }
 
   if (!Object.keys(patch).length) {

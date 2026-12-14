@@ -6,6 +6,7 @@ import { isStaff } from "@/lib/admin";
 import { cleanDepartments } from "@/lib/departments";
 import { cleanPhone, cleanUrl } from "@/lib/validate";
 import { getApprovedCompanyIds } from "@/lib/memberships";
+import { companyGate, maskLockedCompany } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -197,5 +198,29 @@ export async function GET(req: NextRequest) {
     };
   });
 
-  return NextResponse.json({ data });
+  // DEMO CATALOGUE. A capped account keeps the whole list — hiding the rest
+  // would leave it nothing to unlock — but every company past its free
+  // allowance comes back locked, with the ways to reach it stripped out rather
+  // than merely hidden in the table. Unrestricted accounts (every real
+  // customer) take `gate === null` and nothing below runs.
+  const gate = await companyGate(session.id);
+  if (!gate) return NextResponse.json({ data });
+
+  const gated = data.map((c) =>
+    gate.open.has(c.company_id)
+      ? { ...c, locked: false }
+      : { ...maskLockedCompany(c), locked: true, unlock_price: gate.price }
+  );
+
+  return NextResponse.json({
+    data: gated,
+    gate: {
+      company_limit: gate.limit,
+      unlock_price: gate.price,
+      open: gate.open.size,
+      free_used: gate.freeUsed,
+      paid: gate.paidCount,
+      locked: gated.filter((c) => c.locked).length,
+    },
+  });
 }

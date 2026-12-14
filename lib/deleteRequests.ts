@@ -128,6 +128,11 @@ const EXECUTORS: Record<DeleteResource, Executor> = {
           .catch(() => {
             /* table absent on older installs — non-fatal */
           });
+        await conn
+          .query(`DELETE FROM company_view_unlocks WHERE company_id IN (${dph})`, deletable)
+          .catch(() => {
+            /* table absent on older installs — non-fatal */
+          });
         await conn.query(`DELETE FROM companies WHERE company_id IN (${dph})`, deletable);
         await conn.commit();
       } catch (e: any) {
@@ -339,6 +344,7 @@ export async function deleteUserAccount(userId: string): Promise<ExecOutcome> {
     await conn.execute("DELETE FROM unlocked_contacts WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM contacts_unlocks WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM company_assets_unlocks WHERE user_id = ?", [userId]);
+    await conn.execute("DELETE FROM company_view_unlocks WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM account_limits WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM email_identities WHERE user_id = ?", [userId]);
     await conn.execute("DELETE FROM email_verification_tokens WHERE user_id = ?", [userId]);

@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { cleanDepartments } from "@/lib/departments";
 import { cleanPhone, cleanUrl, type CleanResult } from "@/lib/validate";
+import { guardCompanyView } from "@/lib/accountLimits";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -23,6 +24,9 @@ const COMPANY_ID_REFERENCES: Array<{ table: string; column: string }> = [
   { table: "company_memberships", column: "company_id" },
   { table: "company_catalogues", column: "company_id" },
   { table: "company_assets_unlocks", column: "company_id" },
+  // Without this a company_id rename orphans the unlock, and the account that
+  // paid credits for it finds the company locked again.
+  { table: "company_view_unlocks", column: "company_id" },
   { table: "offers", column: "customer_company_id" },
   { table: "proforma_invoices", column: "customer_company_id" },
 ];
@@ -49,6 +53,12 @@ async function fetchOwned(id: string, userId: string, isAdmin: boolean) {
 export async function PATCH(req: Request, { params }: { params: { company_id: string } }) {
   const session = await getUser();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  // A locked company is not editable either. Reading it is what credits buy;
+  // being able to rewrite a row you are not allowed to read would be a way
+  // around the lock as well as a way to damage the catalogue.
+  const lockedForEdit = await guardCompanyView(session.id, params.company_id);
+  if (lockedForEdit) return lockedForEdit;
 
   const existing = await fetchOwned(params.company_id, session.id, isAdmin(session.role));
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -257,6 +267,9 @@ export async function PATCH(req: Request, { params }: { params: { company_id: st
 export async function DELETE(_req: Request, { params }: { params: { company_id: string } }) {
   const session = await getUser();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const lockedForDelete = await guardCompanyView(session.id, params.company_id);
+  if (lockedForDelete) return lockedForDelete;
 
   const existing = await fetchOwned(params.company_id, session.id, isAdmin(session.role));
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });

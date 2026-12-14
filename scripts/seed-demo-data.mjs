@@ -4,9 +4,11 @@
 // putting any real customer record behind a shared demo password.
 //
 // Usage:
-//   node scripts/seed-demo-data.mjs demo@leadsentra.com            # 10 companies
+//   node scripts/seed-demo-data.mjs demo@leadsentra.com            # 28 companies
 //   node scripts/seed-demo-data.mjs demo@leadsentra.com --count 6
 //   node scripts/seed-demo-data.mjs demo@leadsentra.com --remove   # take them away
+//   node scripts/seed-demo-data.mjs demo@leadsentra.com --mailbox sales@yourdomain.com
+//   node scripts/seed-demo-data.mjs demo@leadsentra.com --example-domains
 //
 // Everything written here is owned by the demo account, so only that account
 // (and your staff, who see every company) can see it. Nothing touches rows
@@ -15,10 +17,23 @@
 // Re-running is safe: rows are keyed DEMO001..DEMOnnn and replaced in place,
 // so the demo can be reset between showings without piling up duplicates.
 //
-// The companies and people are invented. Their email addresses use the
-// reserved .example TLD (RFC 2606), which cannot resolve — so if someone
-// running the demo fires a campaign at them, it fails harmlessly instead of
-// mailing a real business that happens to own a lookalike domain.
+// The companies and people are invented, and so are their web domains, which
+// use the reserved .example TLD (RFC 2606) so none of them can ever point at a
+// real business.
+//
+// Their EMAIL addresses are different, and the reason is worth knowing. They
+// used to be on those .example domains too, which looked tidy and made the
+// demo's campaigns impossible: lib/validate.ts refuses reserved TLDs outright,
+// so every seeded contact was dropped while the audience was being built and a
+// campaign came out with zero recipients. A demo that cannot send a campaign
+// cannot demonstrate the campaign cap.
+//
+// So the addresses are plus-addressed on the demo account's own mailbox —
+// demo+ananya.rao@yourdomain.com. That address passes validation, resolves
+// through a domain you already own, and delivers to you: a campaign fired
+// during a demo arrives in your own inbox and can reach nobody else. Pass
+// --mailbox to send them somewhere else, or --example-domains to go back to
+// unroutable .example addresses and give up on sending.
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -159,9 +174,188 @@ const COMPANIES = [
       ["Sameer Khan", "Logistics Planner", "operations"],
     ],
   },
+  {
+    name: "Keystone Trailer Systems", industry: "Trailer & Body Builder",
+    size: "Large", city: "Indore", country: "India", domain: "keystonetrailer.example",
+    people: [
+      ["Harpreet Gill", "Plant Head", "operations"],
+      ["Shalini Dube", "Sourcing Manager", "procurement"],
+    ],
+  },
+  {
+    name: "Verdant Agri Machinery", industry: "Agriculture Equipment",
+    size: "Medium", city: "Nashik", country: "India", domain: "verdantagri.example",
+    people: [
+      ["Mahesh Patil", "Managing Director", "executive"],
+      ["Anjali Deshmukh", "Dealer Network Manager", "sales"],
+    ],
+  },
+  {
+    name: "Copperline Brake Systems", industry: "Auto Components",
+    size: "Large", city: "Faridabad", country: "India", domain: "copperlinebrake.example",
+    people: [
+      ["Sanjay Malhotra", "Head of Engineering", "engineering"],
+      ["Rupal Mehta", "Supply Chain Lead", "procurement"],
+      ["Arvind Kapoor", "Finance Manager", "finance"],
+    ],
+  },
+  {
+    name: "Silverbirch Bus Works", industry: "Bus & Coach Manufacturer",
+    size: "Enterprise", city: "Dharwad", country: "India", domain: "silverbirchbus.example",
+    people: [
+      ["Girish Hegde", "Operations Director", "operations"],
+      ["Latha Murthy", "Procurement Head", "procurement"],
+    ],
+  },
+  {
+    name: "Tidewater Port Logistics", industry: "Logistics & Fleet",
+    size: "Large", city: "Mangaluru", country: "India", domain: "tidewaterport.example",
+    people: [
+      ["Joseph Pinto", "Terminal Manager", "operations"],
+      ["Sneha Kamath", "Commercial Lead", "sales"],
+    ],
+  },
+  {
+    name: "Ferroline Castings", industry: "Foundry & Castings",
+    size: "Medium", city: "Belagavi", country: "India", domain: "ferrolinecastings.example",
+    people: [
+      ["Prakash Jadhav", "Works Manager", "operations"],
+      ["Kavitha Rao", "Quality Head", "quality"],
+    ],
+  },
+  {
+    name: "Brightmoor Cold Logistics", industry: "Cold Chain Logistics",
+    size: "Medium", city: "Guwahati", country: "India", domain: "brightmoorcold.example",
+    people: [
+      ["Bhaskar Dutta", "Regional Head", "executive"],
+      ["Rimi Choudhury", "Fleet Supervisor", "operations"],
+    ],
+  },
+  {
+    name: "Orchard Lane Tractors", industry: "Agriculture Equipment",
+    size: "Large", city: "Ludhiana", country: "India", domain: "orchardlanetractors.example",
+    people: [
+      ["Jaspreet Dhillon", "Sales Director", "sales"],
+      ["Amanpreet Kaur", "Service Network Manager", "service"],
+      ["Tarun Bajaj", "Purchase Manager", "procurement"],
+    ],
+  },
+  {
+    name: "Stonebridge Tipper Bodies", industry: "Trailer & Body Builder",
+    size: "Small", city: "Raipur", country: "India", domain: "stonebridgetipper.example",
+    people: [
+      ["Manoj Agrawal", "Proprietor", "executive"],
+      ["Sunita Verma", "Accounts Lead", "finance"],
+    ],
+  },
+  {
+    name: "Lighthouse Fleet Services", industry: "Fleet Maintenance",
+    size: "Medium", city: "Surat", country: "India", domain: "lighthousefleet.example",
+    people: [
+      ["Hiren Desai", "Service Head", "service"],
+      ["Payal Trivedi", "Parts Procurement", "procurement"],
+    ],
+  },
+  {
+    name: "Redstone Mining Transport", industry: "Mining & Heavy Haul",
+    size: "Enterprise", city: "Dhanbad", country: "India", domain: "redstonemining.example",
+    people: [
+      ["Alok Mishra", "Transport Director", "executive"],
+      ["Shreya Pandey", "Compliance Manager", "compliance"],
+      ["Neeraj Tiwari", "Fleet Engineer", "engineering"],
+    ],
+  },
+  {
+    name: "Cobaltway Electric Mobility", industry: "Electric Vehicles",
+    size: "Medium", city: "Gurugram", country: "India", domain: "cobaltway.example",
+    people: [
+      ["Rohit Saxena", "Head of Product", "product"],
+      ["Ishita Bansal", "Partnerships Lead", "sales"],
+    ],
+  },
+  {
+    name: "Elmcourt Insurance Brokers", industry: "Fleet Insurance",
+    size: "Small", city: "Kolkata", country: "India", domain: "elmcourtbrokers.example",
+    people: [
+      ["Subrata Ghosh", "Principal Broker", "executive"],
+      ["Moumita Sarkar", "Claims Manager", "operations"],
+    ],
+  },
+  {
+    name: "Pinewell Lubricants", industry: "Lubricants & Fluids",
+    size: "Large", city: "Vadodara", country: "India", domain: "pinewelllubricants.example",
+    people: [
+      ["Dhruv Joshi", "National Sales Head", "sales"],
+      ["Ketki Shah", "Technical Services Lead", "engineering"],
+    ],
+  },
+  {
+    name: "Marlowe Tyre Retreads", industry: "Tyres & Retreading",
+    size: "Medium", city: "Madurai", country: "India", domain: "marlowetyre.example",
+    people: [
+      ["Senthil Kumar", "Operations Manager", "operations"],
+      ["Bhavani Raman", "Customer Accounts", "sales"],
+    ],
+  },
+  {
+    name: "Avonlea Warehousing", industry: "Warehousing",
+    size: "Large", city: "Bhiwandi", country: "India", domain: "avonleawarehousing.example",
+    people: [
+      ["Faisal Ansari", "Warehouse Director", "operations"],
+      ["Deepa Iyer", "Inventory Lead", "operations"],
+    ],
+  },
+  {
+    name: "Thornfield Axle Forgings", industry: "Forging",
+    size: "Medium", city: "Rajkot", country: "India", domain: "thornfieldforgings.example",
+    people: [
+      ["Bhavesh Vyas", "Factory Manager", "operations"],
+      ["Nisha Zala", "Export Sales", "sales"],
+    ],
+  },
+  {
+    name: "Greyhawk Last Mile", industry: "Last-Mile Delivery",
+    size: "Small", city: "Noida", country: "India", domain: "greyhawklastmile.example",
+    people: [
+      ["Kunal Chadha", "Co-founder", "executive"],
+      ["Ritu Aggarwal", "City Operations", "operations"],
+    ],
+  },
 ];
 
-const count = Math.min(Math.max(Number(flags.get("count") ?? 10), 1), COMPANIES.length);
+// Default 28, not 10. A demo account whose company cap equals the number of
+// companies it owns has nothing locked, so the unlock-with-credits flow — the
+// part a prospect is meant to see — never appears. 28 against a cap of 10
+// leaves 18 locked rows to try it on.
+const count = Math.min(Math.max(Number(flags.get("count") ?? 28), 1), COMPANIES.length);
+
+// Where seeded contacts' mail actually goes. Default: the demo account's own
+// address, so a campaign sent during a demo lands in a mailbox you control.
+const useExampleDomains = flags.has("example-domains");
+const mailboxFlag = flags.get("mailbox");
+if (mailboxFlag !== undefined && useExampleDomains) {
+  console.error("Pass either --mailbox or --example-domains, not both.");
+  process.exit(1);
+}
+if (typeof mailboxFlag === "string" && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(mailboxFlag)) {
+  console.error("--mailbox must be an email address.");
+  process.exit(1);
+}
+
+/**
+ * The address a seeded person gets.
+ *
+ * Plus-addressing keeps every seeded contact distinct (so the Contacts page and
+ * a campaign's recipient list look like real, separate people) while delivering
+ * all of them to one mailbox that the account already owns.
+ */
+const mailbox = typeof mailboxFlag === "string" ? mailboxFlag : email;
+
+function contactEmail(slug, companyDomain, mailbox) {
+  if (useExampleDomains) return slug + "@" + companyDomain;
+  const at = mailbox.indexOf("@");
+  return mailbox.slice(0, at) + "+" + slug + mailbox.slice(at);
+}
 
 /** "Ananya Rao" -> "ananya.rao", for a plausible work address. */
 function slugPerson(name) {
@@ -249,7 +443,7 @@ try {
         [
           companyId, userId, c.name, c.domain, c.industry, c.industry, c.size,
           c.country, c.city, `https://www.${c.domain}`,
-          phone(i, 0), `enquiries@${c.domain}`,
+          phone(i, 0), contactEmail("enquiries." + companyId.toLowerCase(), c.domain, mailbox),
           "Sample company for the demo account — not a real business.",
           JSON.stringify({ demo_sample: true }),
         ]
@@ -265,7 +459,7 @@ try {
            VALUES (?, ?, ?, 'normal', ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), NOW(), NOW())`,
           [
             randomUUID(), userId, companyId, person,
-            `${slugPerson(person)}@${c.domain}`, title,
+            contactEmail(slugPerson(person), c.domain, mailbox), title,
             phone(i, j + 1), department, c.city,
             "Sample contact for the demo account — not a real person.",
             JSON.stringify({ demo_sample: true }),
@@ -301,7 +495,14 @@ try {
     );
   }
   console.log(`\nVisible to this account only (your staff see every company anyway).`);
-  console.log(`Remove them later with: node scripts/seed-demo-data.mjs ${email} --remove\n`);
+  console.log(
+    useExampleDomains
+      ? "Contact addresses are on reserved .example domains: campaigns to them are\n" +
+        "refused while the audience is built, so this demo cannot send one."
+      : `Contact mail is plus-addressed to ${mailbox}, so a campaign sent during the\n` +
+        "demo arrives there and can reach nobody else."
+  );
+  console.log(`\nRemove them later with: node scripts/seed-demo-data.mjs ${email} --remove\n`);
 } finally {
   await conn.end();
 }

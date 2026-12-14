@@ -7,12 +7,7 @@ import { withTracking, htmlToText, ensureEmailHtml, unsubscribeUrl } from "@/lib
 import { sendEmail } from "@/lib/emailProvider";
 import { loadSuppressionSet, isSuppressed } from "@/lib/suppressions";
 import { checkEmailDeliverable, domainOf } from "@/lib/emailValidation";
-import {
-  remainingSends,
-  reserveSends,
-  releaseSends,
-  sendLimitResponse,
-} from "@/lib/accountLimits";
+import { reserveCampaignSend } from "@/lib/accountLimits";
 
 export const runtime = "nodejs"; // ensure NOT edge
 
@@ -104,21 +99,19 @@ export async function POST(
     );
   }
 
-  // DEMO ALLOWANCE. A demo account may only send what is left of its
-  // lifetime allowance, so the batch is trimmed to fit and the allowance is
-  // claimed BEFORE any recipient is marked sent — a batch that claimed rows
-  // first and checked after would strand them as sent-but-never-mailed.
-  // remainingSends() returns null for an unrestricted account, which is the
-  // path every real customer takes.
-  const allowance = await remainingSends(session.id);
-  // Math.max(..., 1) keeps the reservation below from asking for zero when the
-  // allowance is spent: asking for one and being refused is what produces the
-  // "you have used all N" message with the account's real figures in it.
-  if (allowance !== null) limit = Math.min(limit, Math.max(allowance, 1));
-  const reservation = await reserveSends(session.id, allowance === null ? 0 : limit);
-  if (!reservation.ok) return sendLimitResponse(reservation);
-  /** Reserved sends still unspent, handed back on every exit below. */
-  let unspent = reservation.reserved;
+  // DEMO ALLOWANCE. A restricted account spends either one of its campaigns
+  // or a slice of its email budget here — reserveCampaignSend decides which
+  // and hands back a grant that knows how to return whatever the run does not
+  // use. Claimed BEFORE any recipient is marked sent: a batch that claimed
+  // rows first and checked after would strand them as sent-but-never-mailed.
+  // An unrestricted account (every real customer) gets a grant that caps
+  // nothing and settles to nothing.
+  const decision = await reserveCampaignSend(session.id, limit);
+  if (!decision.ok) return decision.response;
+  const grant = decision.grant;
+  if (grant.recipientCap !== null) {
+    limit = Math.min(limit, Math.max(grant.recipientCap, 1));
+  }
 
   await db.execute(
     "UPDATE campaigns SET status = 'sending', updated_at = NOW() WHERE id = ?",
@@ -169,7 +162,7 @@ export async function POST(
     await conn.commit();
   } catch (e: any) {
     await conn.rollback();
-    await releaseSends(session.id, unspent);
+    await grant.settle(0);
     return NextResponse.json(
       { error: e?.message || "Claim failed" },
       { status: 500 }
@@ -180,7 +173,7 @@ export async function POST(
 
   if (claimedIds.length === 0) {
     // Nothing left to send — likely a duplicate /send call after the queue drained.
-    await releaseSends(session.id, unspent);
+    await grant.settle(0);
     return NextResponse.json({ ok: true, sent: 0, failed: 0, skipped: 0, errors: [] });
   }
 
@@ -222,7 +215,7 @@ export async function POST(
           "UPDATE campaigns SET status = 'draft', updated_at = NOW() WHERE id = ?",
           [campaignId]
         );
-        await releaseSends(session.id, unspent);
+        await grant.settle(0);
         return NextResponse.json(
           {
             error: "INSUFFICIENT_CREDITS",
@@ -235,7 +228,7 @@ export async function POST(
         );
       }
       // Don't bury other DB errors
-      await releaseSends(session.id, unspent);
+      await grant.settle(0);
       return NextResponse.json(
         { error: msg || "Credit charge failed" },
         { status: 500 }
@@ -372,10 +365,10 @@ export async function POST(
     }
   }
 
-  // Hand back the reserved sends the batch did not use: suppressed and
-  // dead-domain addresses never became mail, and a dry run sends nothing.
-  unspent = Math.max(0, reservation.reserved - sent);
-  await releaseSends(session.id, unspent);
+  // Hand back what the batch did not use: suppressed and dead-domain
+  // addresses never became mail, and a dry run sends nothing. A run that
+  // mailed nobody at all does not cost the account one of its campaigns.
+  await grant.settle(sent);
 
   // Decide the final campaign status from real DB state.
   const [remRows] = await db.execute(
