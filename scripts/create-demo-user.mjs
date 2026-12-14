@@ -8,6 +8,7 @@
 //   node scripts/create-demo-user.mjs demo@yourdomain.com 'ChosenPassw0rd!'
 //   node scripts/create-demo-user.mjs demo@yourdomain.com --inbox 10 --send 5 \
 //        --pages inbox,contacts,campaigns --name 'Demo User'
+//   node scripts/create-demo-user.mjs demo@yourdomain.com --pages all
 //   node scripts/create-demo-user.mjs demo@yourdomain.com --reset
 //
 // With no password the script generates one and prints it. That print is the
@@ -131,10 +132,19 @@ const KNOWN_PAGES = [
   "orders", "pipeline", "platform-admin", "reporting", "scalability",
   "sequences", "settings", "share-close", "support", "users-roles",
 ];
-const pages = String(flags.get("pages") ?? "inbox,contacts,campaigns")
-  .split(",")
-  .map((p) => p.trim())
-  .filter(Boolean);
+// `--pages all` lifts the page restriction rather than listing every key:
+// stored as NULL, which both AuthGuard and the sidebar already read as "no
+// restriction". The email caps are unaffected — page access and the 10-read /
+// 5-send limits are separate, so a demo can roam the whole portal and still
+// only send five emails.
+const allPages = String(flags.get("pages") ?? "").trim().toLowerCase() === "all";
+
+const pages = allPages
+  ? []
+  : String(flags.get("pages") ?? "inbox,contacts,campaigns")
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
 const unknownPages = pages.filter((p) => !KNOWN_PAGES.includes(p));
 if (unknownPages.length) {
   console.error(`Unknown page key(s): ${unknownPages.join(", ")}`);
@@ -351,7 +361,7 @@ try {
   const updateVals = [];
   if (flags.has("inbox")) { updateSets.push("inbox_limit = ?"); updateVals.push(inboxLimit); }
   if (flags.has("send")) { updateSets.push("send_limit = ?"); updateVals.push(sendLimit); }
-  if (flags.has("pages")) { updateSets.push("pages = ?"); updateVals.push(JSON.stringify(pages)); }
+  if (flags.has("pages")) { updateSets.push("pages = ?"); updateVals.push(allPages ? null : JSON.stringify(pages)); }
   if (resetSends) updateSets.push("sends_used = 0");
 
   await conn.execute(
@@ -366,7 +376,7 @@ try {
     `INSERT INTO account_limits (user_id, inbox_limit, send_limit, sends_used, pages, note)
      VALUES (?, ?, ?, 0, ?, 'Demo account')
      ON DUPLICATE KEY UPDATE ${updateSets.length ? updateSets.join(", ") : "user_id = user_id"}`,
-    [user.id, inboxLimit, sendLimit, JSON.stringify(pages), ...updateVals]
+    [user.id, inboxLimit, sendLimit, allPages ? null : JSON.stringify(pages), ...updateVals]
   );
 
   const [limitRows] = await conn.execute(
@@ -395,9 +405,14 @@ try {
   // not passed the stored list is the one that matters, and printing the
   // defaults instead is how a silent reset stayed invisible.
   const storedPages = (() => {
-    try { return JSON.parse(limits.pages || "null") || pages; } catch { return pages; }
+    try { return JSON.parse(limits.pages || "null"); } catch { return null; }
   })();
-  console.log("  can open     /portal/" + storedPages.join(", /portal/"));
+  console.log(
+    "  can open     " +
+      (storedPages === null
+        ? "every page (no page restriction)"
+        : "/portal/" + storedPages.join(", /portal/"))
+  );
   if (credits !== null) console.log("  credits      " + credits);
   console.log("");
   console.log("Connect a mailbox for it under Inbox -> Settings, or the inbox will be empty.");
