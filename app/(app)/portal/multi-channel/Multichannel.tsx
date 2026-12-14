@@ -38,6 +38,11 @@ type StatusShape = {
   // Machine-readable counterpart to `reason`, e.g. "token_expired" when a
   // provider's access has aged out and only a reconnect will fix it.
   code?: string | null;
+  // Said by a channel that IS connected but will refuse the post anyway — a
+  // grant that came back without the Instagram publishing permission, for
+  // instance. `reason` explains being disconnected; this explains being
+  // connected and still broken, which is the harder one to discover.
+  warning?: string | null;
 };
 
 const CHANNELS: { key: Channel; label: string; icon: any; enabled: boolean }[] = [
@@ -739,9 +744,14 @@ export default function MultiChannelPage() {
             an OAuth flow get the fix right here, since a channel that has
             expired rather than never been connected is easy to miss in
             the tab strip. */}
-        {!statuses[active]?.connected && statuses[active]?.reason && (
+        {((!statuses[active]?.connected && statuses[active]?.reason) ||
+          (statuses[active]?.connected && statuses[active]?.warning)) && (
           <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 text-amber-200 p-3 text-sm flex flex-col sm:flex-row sm:items-center gap-2">
-            <span className="flex-1">{statuses[active]!.reason}</span>
+            <span className="flex-1">
+              {statuses[active]?.connected
+                ? statuses[active]!.warning
+                : statuses[active]!.reason}
+            </span>
             {/* A missing Instagram link is not an auth problem — reconnecting
                 will not fix it, re-reading the Page list will. */}
             {statuses[active]?.code === "no_instagram_account" && (

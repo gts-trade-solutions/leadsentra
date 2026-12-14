@@ -59,10 +59,22 @@ export async function GET() {
     });
   }
 
+  // Connected and able to read, but the grant on file does not include the
+  // publishing permission — so a post will fail with a permission error at the
+  // end of the flow instead of here. Reported as a warning beside a working
+  // tick rather than as "not connected", because the account IS connected and
+  // an app on "Login for Business" can hold the capability under a name this
+  // check does not know.
+  const warning = access.missingPublishScope
+    ? "This connection was granted without Instagram publishing permission, so posts will be refused. Reconnect Facebook and accept the Instagram prompts."
+    : null;
+
   return NextResponse.json({
     connected: true,
     reason: null,
     code: null,
+    warning,
+    granted_scopes: access.grantedScopes,
     page_name: access.pageName,
     page_id: access.pageId,
     instagram_user_id: access.instagramUserId,

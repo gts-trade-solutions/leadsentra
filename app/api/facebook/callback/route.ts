@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
-import { GRAPH_VERSION } from "@/lib/metaApi";
+import { GRAPH_VERSION, graph } from "@/lib/metaApi";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,6 +28,53 @@ function backWithError(msg: string) {
  * long-lived token, fetches the user's Pages, picks the first one as
  * "selected" (the UI can later switch), and stores everything in social_accounts.
  */
+/**
+ * Every Page the token can see, following Meta's `paging.next` links.
+ *
+ * Capped at a few rounds: the point is to not lose a Page, not to march
+ * through an agency account with thousands of them while a user waits on a
+ * redirect.
+ */
+async function fetchAllPages(token: string): Promise<any[]> {
+  const out: any[] = [];
+  let url: string | null =
+    `https://graph.facebook.com/${FB_VERSION}/me/accounts` +
+    `?fields=id,name,access_token,instagram_business_account&limit=100` +
+    `&access_token=${encodeURIComponent(token)}`;
+
+  for (let round = 0; round < 10 && url; round++) {
+    try {
+      const resp: Response = await fetch(url, { cache: "no-store" });
+      const json: any = await resp.json().catch(() => ({}));
+      if (!resp.ok) break;
+      if (Array.isArray(json?.data)) out.push(...json.data);
+      url = typeof json?.paging?.next === "string" ? json.paging.next : null;
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * The comma-separated list of permissions Meta says are granted on this token.
+ *
+ * Falls back to an empty string rather than guessing: a wrong list here is
+ * worse than none, because /status reads it to decide whether to warn that
+ * publishing will fail.
+ */
+async function fetchGrantedScopes(token: string): Promise<string> {
+  const perms = await graph<{ data: { permission: string; status: string }[] }>(
+    "me/permissions",
+    { token, timeoutMs: 8000 }
+  );
+  if (!perms.ok) return "";
+  return (perms.data?.data ?? [])
+    .filter((p) => p?.status === "granted" && p?.permission)
+    .map((p) => p.permission)
+    .join(",");
+}
+
 export async function GET(req: Request) {
   const clientId = process.env.FACEBOOK_APP_ID;
   const clientSecret = process.env.FACEBOOK_APP_SECRET;
@@ -106,11 +153,14 @@ export async function GET(req: Request) {
 
   // 4) Get Pages this user manages.  Each Page comes with its OWN access token —
   //    that's what we use for posting (user-token can't post to a Page).
-  const pagesResp = await fetch(
-    `https://graph.facebook.com/${FB_VERSION}/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${encodeURIComponent(longToken)}`
-  );
-  const pagesJson: any = await pagesResp.json().catch(() => ({}));
-  const pages: any[] = Array.isArray(pagesJson?.data) ? pagesJson.data : [];
+  //
+  //    Read EVERY page of the result, not just the first. me/accounts is a
+  //    paginated edge, and this read one page of it: an account managing more
+  //    Pages than fit in one page had the rest silently dropped, so if the
+  //    Instagram-linked Page was not among the first it never appeared in the
+  //    picker and Instagram reported "no Instagram Business account linked"
+  //    for a Page that had one.
+  const pages: any[] = await fetchAllPages(longToken);
 
   // Auto-select a Page. Prefer one that has an Instagram Business account
   // linked, because Instagram can only post through such a Page — blindly
@@ -130,6 +180,13 @@ export async function GET(req: Request) {
     name: p.name,
     instagram_business_account_id: p.instagram_business_account?.id ?? null,
   })));
+
+  // Store the permissions Meta actually GRANTED, not the ones we asked for.
+  // This column was a hardcoded string naming a permission the dialog never
+  // granted, so nothing downstream could tell a complete grant from a partial
+  // one — and a user who declined Instagram publishing looked fully connected
+  // until a post failed.
+  const grantedScopes = await fetchGrantedScopes(longToken);
 
   await db.execute(
     `INSERT INTO social_accounts
@@ -152,7 +209,7 @@ export async function GET(req: Request) {
       randomUUID(),
       userId,
       longToken,
-      "pages_show_list,pages_read_engagement,instagram_basic,instagram_business_content_publish,business_management",
+      grantedScopes,
       expiresAt,
       me.id,
       pageIdsJson,

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/admin";
 import { db } from "@/lib/db";
-import { graph, GRAPH_VERSION } from "@/lib/metaApi";
+import { graph, GRAPH_VERSION, IG_PUBLISH_SCOPE, META_SCOPES } from "@/lib/metaApi";
 import { parsePages } from "@/lib/metaToken";
 
 export const dynamic = "force-dynamic";
@@ -29,12 +29,22 @@ export const runtime = "nodejs";
 type Status = "ok" | "warn" | "fail" | "skip";
 type Check = { name: string; status: Status; detail: string; fix?: string };
 
-/** Permissions Instagram publishing needs, and what each is for. */
+/**
+ * Permissions Instagram publishing needs, and what each is for.
+ *
+ * The publishing one is read from IG_PUBLISH_SCOPE rather than spelled out
+ * here. This list named `instagram_business_content_publish` — the Instagram
+ * Login flow's permission, which the Facebook Login flow this app uses never
+ * grants — so the check reported it missing on every account ever connected,
+ * including healthy ones, and sent people to re-accept a prompt that could not
+ * have fixed it.
+ */
 const REQUIRED_SCOPES: Record<string, string> = {
   pages_show_list: "list the Pages the user manages",
   pages_read_engagement: "read the selected Page",
+  pages_manage_posts: "publish posts to the Page",
   instagram_basic: "see the Instagram account linked to the Page",
-  instagram_business_content_publish: "publish posts to Instagram",
+  [IG_PUBLISH_SCOPE]: "publish posts to Instagram",
 };
 
 export async function GET() {
@@ -247,6 +257,7 @@ export async function GET() {
 
   return NextResponse.json({
     ok: failed === 0,
+    requested_scopes: META_SCOPES,
     summary: failed
       ? `${failed} blocking problem${failed === 1 ? "" : "s"}${warned ? `, ${warned} warning${warned === 1 ? "" : "s"}` : ""}.`
       : warned

@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { graph, isAuthError } from "@/lib/metaApi";
+import { graph, isAuthError, IG_PUBLISH_SCOPE } from "@/lib/metaApi";
 
 /**
  * Meta connection custody — the single answer to "can this user post to
@@ -52,6 +52,20 @@ export type MetaAccess =
       pages: MetaPage[];
       instagramUserId: string | null;
       expiresAt: Date | null;
+      /**
+       * Permissions Meta reported as granted when this connection was made.
+       * Empty when the grant could not be read — treated as "unknown", never
+       * as "missing", so an unreadable list cannot invent a warning.
+       */
+      grantedScopes: string[];
+      /**
+       * True when the granted list is known AND does not contain the Instagram
+       * publishing permission: the connection works for reading, and a post
+       * will fail. A warning rather than a refusal, because an app on
+       * "Login for Business" takes its permissions from a use case and may
+       * legitimately report names this check does not know.
+       */
+      missingPublishScope: boolean;
     }
   | {
       ok: false;
@@ -113,7 +127,7 @@ export async function getMetaAccess(
 ): Promise<MetaAccess> {
   const [rows] = await db.execute(
     `SELECT access_token, page_access_token, expires_at,
-            selected_page_id, selected_page_name, page_ids, updated_at
+            selected_page_id, selected_page_name, page_ids, scope, updated_at
        FROM social_accounts
       WHERE user_id = ? AND provider = 'facebook'
       LIMIT 1`,
@@ -158,8 +172,16 @@ export async function getMetaAccess(
 
   const selected = pages.find((p) => p.id === acc.selected_page_id);
 
+  const grantedScopes = String(acc.scope || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   const access: MetaAccess = {
     ok: true,
+    grantedScopes,
+    missingPublishScope:
+      grantedScopes.length > 0 && !grantedScopes.includes(IG_PUBLISH_SCOPE),
     userToken: acc.access_token,
     pageToken: acc.page_access_token,
     pageId: acc.selected_page_id,
@@ -257,9 +279,13 @@ export async function refreshPages(
   const acc = (rows as any[])[0];
   if (!acc?.access_token) return { ok: false, reason: "Facebook is not connected." };
 
-  const resp = await graph<{ data: any[] }>("me/accounts", {
+  // limit=100 and follow paging.next: this asked for one page of a paginated
+  // edge, so an account with more Pages than fit in it lost the rest — and
+  // "press Refresh Pages" is the advice given to exactly the person whose
+  // Instagram-linked Page went missing that way.
+  const resp = await graph<{ data: any[]; paging?: { next?: string } }>("me/accounts", {
     token: acc.access_token,
-    params: { fields: "id,name,access_token,instagram_business_account" },
+    params: { fields: "id,name,access_token,instagram_business_account", limit: 100 },
   });
 
   if (!resp.ok) {
@@ -267,7 +293,19 @@ export async function refreshPages(
     return { ok: false, reason: resp.reason };
   }
 
-  const fetched = Array.isArray(resp.data?.data) ? resp.data.data : [];
+  const fetched = Array.isArray(resp.data?.data) ? [...resp.data.data] : [];
+  let next = resp.data?.paging?.next;
+  for (let round = 0; round < 10 && next; round++) {
+    try {
+      const page: Response = await fetch(next, { cache: "no-store" });
+      const json: any = await page.json().catch(() => ({}));
+      if (!page.ok) break;
+      if (Array.isArray(json?.data)) fetched.push(...json.data);
+      next = typeof json?.paging?.next === "string" ? json.paging.next : undefined;
+    } catch {
+      break;
+    }
+  }
   if (!fetched.length) {
     return {
       ok: false,

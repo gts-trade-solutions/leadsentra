@@ -224,3 +224,69 @@ export async function graph<T = any>(
     clearTimeout(timer);
   }
 }
+
+/**
+ * The permission this app needs to publish to Instagram, and the whole set it
+ * asks for.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THE NAME MATTERS
+ * ---------------------------------------------------------------------------
+ * Meta has two different Instagram publishing flows with two different
+ * permission names, and they are not interchangeable:
+ *
+ *   Facebook Login          instagram_content_publish
+ *     graph.facebook.com, a PAGE access token, the Instagram Business account
+ *     that hangs off a Facebook Page, published via {ig-user}/media and
+ *     {ig-user}/media_publish. This is the flow this app implements, end to
+ *     end — see lib/metaToken.ts and api/social/instagram/post.
+ *
+ *   Business Login for Instagram   instagram_business_content_publish
+ *     graph.instagram.com, an INSTAGRAM USER access token, no Facebook Page
+ *     involved at all.
+ *
+ * Three places in this app asked for `instagram_business_content_publish` —
+ * the OAuth scope list, the scope string written to social_accounts, and the
+ * diagnostics route's required-permission list — on the belief that Meta had
+ * simply renamed the old one. It had not: it added a second name for a second
+ * flow. On the Facebook Login flow that name is not grantable, so the OAuth
+ * dialog refused the scope list outright on classic apps, and diagnostics
+ * reported the publishing permission "missing" on every account forever,
+ * including correctly connected ones.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY IT IS OVERRIDABLE
+ * ---------------------------------------------------------------------------
+ * For the same reason GRAPH_VERSION is: Meta changes these names on its own
+ * schedule, an unknown scope fails the whole dialog rather than being ignored,
+ * and the cure should be an environment variable rather than a deploy. Set
+ * FACEBOOK_SCOPES to a comma-separated list to override.
+ *
+ * Note that these are used only when FACEBOOK_CONFIG_ID is unset. Apps on
+ * "Facebook Login for Business" pass a config_id instead and take their
+ * permissions from the use case configured in the dashboard.
+ */
+export const IG_PUBLISH_SCOPE = "instagram_content_publish";
+
+const DEFAULT_SCOPES = [
+  "pages_show_list",
+  "pages_read_engagement",
+  // Posting to a Page needs this. It was dropped from the list on the grounds
+  // that the "Manage everything on your Page" use case bundles it — true, but
+  // a use case only exists on the config_id path, and this list is what the
+  // OTHER path sends. Dropping it left classic apps unable to post to a Page.
+  "pages_manage_posts",
+  "instagram_basic",
+  IG_PUBLISH_SCOPE,
+  "business_management",
+];
+
+export const META_SCOPES: string[] = (() => {
+  const raw = (process.env.FACEBOOK_SCOPES || "").trim();
+  if (!raw) return DEFAULT_SCOPES;
+  const parsed = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parsed.length ? parsed : DEFAULT_SCOPES;
+})();

@@ -2,33 +2,21 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
-import { GRAPH_VERSION } from "@/lib/metaApi";
+import { GRAPH_VERSION, META_SCOPES } from "@/lib/metaApi";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const AUTHZ = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
 
-// Scopes needed for: list Pages, post to Pages, post to IG Business via Page,
-// read page tokens.
-// NOTE: only used when FACEBOOK_CONFIG_ID is NOT set (classic apps).  New apps
-// using "Facebook Login for Business" pass config_id instead — the permissions
-// come from the use cases configured on the Meta dashboard, not this array.
-// Meta has renamed `instagram_content_publish` -> `instagram_business_content_publish`
-// in the new use-cases model.
-// Scopes used only when FACEBOOK_CONFIG_ID is NOT set (classic apps).
-// Apps using "Facebook Login for Business" pass config_id instead, and the
-// underlying permissions (including page-posting capability) come from the
-// configured use case — so we no longer need to list `pages_manage_posts`
-// here, which Meta removed from the directly-requestable permission set in
-// favor of bundling it inside the "Manage everything on your Page" use case.
-const SCOPES = [
-  "pages_show_list",
-  "pages_read_engagement",
-  "instagram_basic",
-  "instagram_business_content_publish",
-  "business_management",
-];
+// The permissions this app asks for live in lib/metaApi.ts, as META_SCOPES,
+// so the OAuth dialog, the row written on callback and the diagnostics route
+// cannot disagree about them — which is exactly how this app came to request
+// an Instagram permission that does not exist on the flow it uses. See the
+// comment on IG_PUBLISH_SCOPE there.
+//
+// Used only when FACEBOOK_CONFIG_ID is unset; apps on "Facebook Login for
+// Business" pass config_id and take their permissions from the use case.
 
 function appBase(): string {
   return (
@@ -79,7 +67,7 @@ export async function GET() {
   if (configId) {
     params.set("config_id", configId);
   } else {
-    params.set("scope", SCOPES.join(","));
+    params.set("scope", META_SCOPES.join(","));
   }
   return NextResponse.redirect(`${AUTHZ}?${params.toString()}`);
 }
