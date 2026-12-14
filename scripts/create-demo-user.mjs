@@ -17,6 +17,11 @@
 // --reset           puts the send allowance back to 0 used, so the same demo
 //                   login can be handed to the next person.
 // --reset-password  issues a fresh password for an existing demo account.
+// --show            report the account as it stands and change nothing.
+//                   Prints the database it is talking to, which is the thing
+//                   to check first when a change does not appear in the app:
+//                   a server with both .env.local and .env can point this
+//                   script at one database and the running app at another.
 // --credits N       sets the credit balance to exactly N (not a top-up).
 //                   A demo account showing 999999 credits reads as an
 //                   unmetered product; 50 looks like a real account. Credits
@@ -30,7 +35,7 @@
 // Reads MYSQL_* from .env.local / .env in the project root, like the other
 // scripts in this folder.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import mysql from "mysql2/promise";
@@ -53,8 +58,14 @@ function loadDotEnv(path) {
   }
 }
 
-loadDotEnv(resolve(process.cwd(), ".env.local"));
-loadDotEnv(resolve(process.cwd(), ".env"));
+/** Which env files were actually found, reported by --show. */
+const envFilesRead = [];
+for (const f of [".env.local", ".env"]) {
+  const p = resolve(process.cwd(), f);
+  if (existsSync(p)) envFilesRead.push(f);
+  loadDotEnv(p);
+}
+if (!envFilesRead.length) envFilesRead.push("(none found)");
 
 if (!process.env.MYSQL_USER) {
   console.error("No MYSQL_USER found. Run from the repo root, where .env.local or .env lives.");
@@ -71,7 +82,7 @@ for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a.startsWith("--")) {
     const key = a.slice(2);
-    const valueless = ["reset", "reset-password", "allow-weak-password", "help"];
+    const valueless = ["reset", "reset-password", "allow-weak-password", "show", "help"];
     if (valueless.includes(key)) flags.set(key, true);
     else flags.set(key, argv[++i]);
   } else {
@@ -84,7 +95,7 @@ if (!email || flags.has("help")) {
   console.error(
     "Usage: node scripts/create-demo-user.mjs <email> [password] " +
       "[--inbox 10] [--send 5] [--pages inbox,contacts,campaigns] [--name 'Demo User'] " +
-      "[--reset] [--reset-password] [--allow-weak-password] [--credits 50]"
+      "[--reset] [--reset-password] [--allow-weak-password] [--credits 50] [--show]"
   );
   process.exit(1);
 }
@@ -210,6 +221,50 @@ try {
       PRIMARY KEY (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
+
+  // --show runs before any write, so it is always safe to run.
+  if (flags.has("show")) {
+    const [rows] = await conn.execute(
+      `SELECT u.id, u.email, u.full_name, u.role, u.email_verified,
+              w.balance AS credits,
+              a.inbox_limit, a.send_limit, a.sends_used, a.pages
+         FROM users u
+         LEFT JOIN credits_wallets w ON w.user_id = u.id
+         LEFT JOIN account_limits  a ON a.user_id = u.id
+        WHERE LOWER(u.email) = ? LIMIT 1`,
+      [email]
+    );
+    const r = rows[0];
+    console.log("");
+    console.log("Database    " + (process.env.MYSQL_USER || "?") + "@" +
+      (process.env.MYSQL_HOST || "?") + ":" + (process.env.MYSQL_PORT || 3306) +
+      "/" + (process.env.MYSQL_DATABASE || "?"));
+    console.log("Env read    " + envFilesRead.join(" then ") +
+      "   (the first one to set a variable wins)");
+    console.log("");
+    if (!r) {
+      console.log("No account with email " + email + " in THIS database.");
+      console.log("");
+      process.exit(0);
+    }
+    console.log("  email        " + r.email);
+    console.log("  user id      " + r.id);
+    console.log("  role         " + r.role);
+    console.log("  credits      " + (r.credits == null ? "(no wallet row)" : r.credits));
+    if (r.inbox_limit == null && r.send_limit == null && r.pages == null) {
+      console.log("  limits       NONE - this account is not restricted");
+    } else {
+      console.log("  can read     the " + r.inbox_limit + " newest inbox messages");
+      console.log("  can send     " + r.send_limit + " emails in total (" + r.sends_used +
+        " used, " + Math.max(0, Number(r.send_limit) - Number(r.sends_used)) + " left)");
+      console.log("  can open     " + (r.pages ? JSON.parse(r.pages).map((p) => "/portal/" + p).join(", ") : "every page"));
+    }
+    console.log("");
+    console.log("If the app shows something else, it is reading a different database,");
+    console.log("or the page is stale - reload with Ctrl+Shift+R.");
+    console.log("");
+    process.exit(0);
+  }
 
   const [existingRows] = await conn.execute(
     "SELECT id, email, role FROM users WHERE LOWER(email) = ? LIMIT 1",
