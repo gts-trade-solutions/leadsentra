@@ -133,6 +133,26 @@ function hrefToPageKey(href) {
   return known.has(key) ? key : null;
 }
 
+/**
+ * The same question for a restricted (demo) account, and deliberately not the
+ * same answer as itemAllowed().
+ *
+ * That one knows four page keys and keeps anything else visible, which suits a
+ * moderator. For a demo login it would leave the whole sidebar on screen while
+ * AuthGuard bounced every click back to the first allowed page — the menu
+ * offering doors that all lead to the same room. Here anything the allowlist
+ * does not name is hidden, including links outside /portal.
+ */
+function restrictedItemAllowed(item, pages) {
+  if (!Array.isArray(pages)) return true; // unrestricted account
+  if (item.children) {
+    return item.children.some((c) => restrictedItemAllowed(c, pages));
+  }
+  const m = typeof item.href === "string" ? item.href.match(/^\/portal\/([^/?#]+)/) : null;
+  if (!m) return false;
+  return pages.includes(m[1]);
+}
+
 function itemAllowed(item, allow) {
   // No restriction set → everything is allowed.
   if (!Array.isArray(allow)) return true;
@@ -161,9 +181,21 @@ export default function Sidebar() {
     user?.role === "moderator" && Array.isArray(user?.page_access)
       ? user.page_access
       : null;
+  // A restricted (demo) account's allowlist, attached by /api/auth/me. Applies
+  // whatever the role is, and null for every ordinary account.
+  const restrictedAllow = Array.isArray(user?.limits?.pages) ? user.limits.pages : null;
 
   const { active, comingSoon } = useMemo(() => {
     let visible = ALL_ITEMS.filter((i) => !i.staffOnly || isStaff);
+    if (restrictedAllow) {
+      visible = visible
+        .filter((i) => restrictedItemAllowed(i, restrictedAllow))
+        .map((i) =>
+          i.children
+            ? { ...i, children: i.children.filter((c) => restrictedItemAllowed(c, restrictedAllow)) }
+            : i
+        );
+    }
     if (moderatorAllow) {
       visible = visible
         .filter((i) => itemAllowed(i, moderatorAllow))
@@ -179,7 +211,10 @@ export default function Sidebar() {
     const active = visible.filter((i) => !i.comingSoon);
     const comingSoon = visible.filter((i) => i.comingSoon);
     return { active, comingSoon };
-  }, [isStaff, moderatorAllow]);
+    // restrictedAllow belongs here: the user arrives asynchronously, and for a
+    // demo account neither isStaff nor moderatorAllow changes when it does, so
+    // without it the first render's full sidebar would be the one that stuck.
+  }, [isStaff, moderatorAllow, restrictedAllow]);
 
   // Per-group expand state, keyed by item name.  Auto-expand any group
   // whose child route is currently active.
